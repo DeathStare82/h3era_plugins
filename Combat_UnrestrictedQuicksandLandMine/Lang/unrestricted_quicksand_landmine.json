@@ -1,0 +1,7 @@
+{
+  "unrestricted_quicksand_landmine": {
+    "enabled": 1,
+    "quicksand": 1,
+    "land_mine": 1
+  }
+}
