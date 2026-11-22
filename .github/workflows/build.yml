@@ -113,3 +113,27 @@ jobs:
           name: area_shot
           path: package/area_shot/
           if-no-files-found: error
+
+      # 모래늪·지뢰 고향 지형 제한 해제 플러그인: 맨 끝에 두고, 앞 단계가 실패해도 이 세 단계는 실행됨
+      - name: Build UnrestrictedQuicksandLandMine (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild Combat_UnrestrictedQuicksandLandMine\Combat_UnrestrictedQuicksandLandMine.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\quicksand_landmine\ /v:minimal
+
+      - name: Package UnrestrictedQuicksandLandMine (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\quicksand_landmine\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\quicksand_landmine\Lang"
+          for %%f in ("%GITHUB_WORKSPACE%\out\quicksand_landmine\*.era" "%GITHUB_WORKSPACE%\out\quicksand_landmine\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\quicksand_landmine\eraplugins\"
+          copy /y "Combat_UnrestrictedQuicksandLandMine\Lang\unrestricted_quicksand_landmine.json" "%GITHUB_WORKSPACE%\package\quicksand_landmine\Lang\"
+          copy /y "Combat_UnrestrictedQuicksandLandMine\README.md" "%GITHUB_WORKSPACE%\package\quicksand_landmine\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\quicksand_landmine"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: quicksand_landmine
+          path: package/quicksand_landmine/
+          if-no-files-found: error
