@@ -137,3 +137,25 @@ jobs:
           name: quicksand_landmine
           path: package/quicksand_landmine/
           if-no-files-found: error
+      # 전투 ERM 함수 플러그인(MV_BattleErm): 맨 끝에 두고, 앞 단계가 실패해도 이 세 단계는 실행됨
+      - name: Build MvBattleErm (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild Combat_MvBattleErm\Combat_MvBattleErm.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\mv_battle_erm\ /v:minimal
+
+      - name: Package MvBattleErm (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\mv_battle_erm\eraplugins"
+          for %%f in ("%GITHUB_WORKSPACE%\out\mv_battle_erm\*.era" "%GITHUB_WORKSPACE%\out\mv_battle_erm\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_battle_erm\eraplugins\"
+          copy /y "Combat_MvBattleErm\README_KO.md" "%GITHUB_WORKSPACE%\package\mv_battle_erm\"
+          copy /y "Combat_MvBattleErm\mv_battle_erm_examples.erm" "%GITHUB_WORKSPACE%\package\mv_battle_erm\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\mv_battle_erm"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mv_battle_erm
+          path: package/mv_battle_erm/
+          if-no-files-found: error
