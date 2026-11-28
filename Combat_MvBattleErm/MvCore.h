@@ -1,0 +1,168 @@
+#pragma once
+// MV_BattleErm: battle functions for ERM (Heroes III ERA, Multiverse mod).
+// Every ERM function is a plugin handler with the same name: !!FU(MVB_Xxx):P...; reaches it directly.
+//
+// Addresses and structure offsets below were read from the disassembly of the SoD 3.2 HEROES3.EXE
+// (image base 0x400000), the executable h3era.exe is built from. Each hook checks the original bytes
+// at run time and is skipped when another mod changed them (MVB_Debug shows which hooks are active).
+
+#include "framework.h"
+
+namespace mvb
+{
+constexpr INT32 PLUGIN_VERSION = 1;
+constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
+constexpr INT32 STACK_IDS = 42;
+constexpr INT32 HEXES = 187;
+
+// ------------------------------------------------------------------------------------------------
+// Raw field access (several of these fields are protected or unnamed in H3API)
+// ------------------------------------------------------------------------------------------------
+template <typename T> inline T &Field(const void *base, UINT offset)
+{
+    return *reinterpret_cast<T *>(reinterpret_cast<UINT>(base) + offset);
+}
+
+// H3CombatManager (0x699420)
+namespace cm
+{
+constexpr UINT ACTION = 0x3C;        // battle action (BG:A)
+constexpr UINT ACTION_PARAM = 0x40;  // spell (BG:S)
+constexpr UINT ACTION_TARGET = 0x44; // target hex (BG:D)
+constexpr UINT ACTION_PARAM2 = 0x48; // second parameter (BG:X)
+constexpr UINT SQUARES = 0x1C4;      // H3CombatSquare[187], 0x70 bytes each
+constexpr UINT DO_NOT_DRAW_SHADE = 0x53B8;
+constexpr UINT HERO = 0x53CC;            // H3Hero *[2]
+constexpr UINT HERO_ANIM_GROUP = 0x53E4; // INT32[2]: battle hero DEF group being shown
+constexpr UINT HERO_ANIM_FRAME = 0x53EC; // INT32[2]
+constexpr UINT HERO_DEF = 0x5404;        // H3LoadedDef *[2]
+constexpr UINT STACK_COUNT = 0x54BC;     // INT32[2]
+constexpr UINT STACKS = 0x54CC;          // H3CombatCreature[2][21], 0x548 bytes each
+constexpr UINT CUR_SIDE = 0x132B8;       // acting stack (BG:N)
+constexpr UINT CUR_INDEX = 0x132BC;
+constexpr UINT ACTIVE_SIDE = 0x132C0;
+constexpr UINT MAGIC_DEF = 0x132E8;   // H3LoadedDef* of the magic animation drawn on stacks
+constexpr UINT MAGIC_ID = 0x132EC;    // index into the magic animation table (MagicAni)
+constexpr UINT MAGIC_FRAME = 0x132F0; // frame of that animation
+constexpr UINT SIEGE = 0x132F4;
+constexpr UINT FINISHED = 0x132F8;
+constexpr UINT DLG = 0x132FC;
+constexpr UINT VISIBLE = 0x13300;      // 0x493FC0 draws nothing while this is 0
+constexpr UINT FADE_REMOVE = 0x13438;  // BOOL8[2][20]: stacks that fade out (clones, summons)
+constexpr UINT FADE_PENDING = 0x13460; // BOOL8
+constexpr UINT TACTICS = 0x13D68;      // BOOL8
+constexpr UINT WALL_HP = 0x13F60;      // INT32[18] by fort element
+constexpr UINT WALL_ALIVE = 0x13FA8;   // INT32[18]
+} // namespace cm
+
+// H3CombatCreature (0x548 bytes)
+namespace st
+{
+constexpr UINT MAGIC_TARGET = 0x20; // BOOL8: the magic animation (cm::MAGIC_DEF) is drawn on this stack
+constexpr UINT TYPE = 0x34;
+constexpr UINT POSITION = 0x38;
+constexpr UINT ANIM = 0x3C;  // creature DEF group being shown
+constexpr UINT FRAME = 0x40; // frame in that group
+constexpr UINT FACING = 0x44; // 1 = looks right (not mirrored), 0 = looks left (mirrored)
+constexpr UINT COUNT = 0x4C;
+constexpr UINT FLAGS = 0x84; // creature flags (info.flags)
+constexpr UINT SIDE = 0xF4;
+constexpr UINT INDEX = 0xF8;
+constexpr UINT DEF = 0x164;
+constexpr UINT SOUND_MOVE = 0x170, SOUND_ATTACK = 0x174, SOUND_HIT = 0x178, SOUND_SHOT = 0x17C,
+               SOUND_DEATH = 0x180, SOUND_DEFEND = 0x184;
+constexpr UINT SPELL_DURATION = 0x198; // INT32[81]
+constexpr UINT RETALIATIONS = 0x454;
+} // namespace st
+
+namespace flag
+{
+constexpr UINT DOUBLE_WIDE = 0x1;
+constexpr UINT SHOOTER = 0x4;
+constexpr UINT NO_RETALIATION = 0x10000;
+constexpr UINT DEAD = 0x200000;  // set by 0x443E40 when a stack leaves the battlefield
+constexpr UINT CLONE = 0x400000; // with 0x10000000: no corpse, faded out by 0x4669E0
+} // namespace flag
+
+// ------------------------------------------------------------------------------------------------
+// Game functions (thiscall unless noted)
+// ------------------------------------------------------------------------------------------------
+namespace fn
+{
+constexpr UINT IS_HIDDEN_BATTLE = 0x46A080;   // (combat) -> BOOL8
+constexpr UINT REDRAW = 0x493FC0;             // (combat, show, recalcCreatures, full, delayMs, background, wait)
+constexpr UINT SCREEN_REDRAW = 0x603190;      // (windowManager, x, y, w, h)
+constexpr UINT DEF_DRAW_TRANSPARENT = 0x47BA90; // (def, group, frame, sx, sy, w, h, buf, x, y, bw, bh, pitch, mirror, transp)
+constexpr UINT STACK_REMOVE = 0x443E40;       // (stack, 0): stack leaves the battlefield (corpse or fade)
+constexpr UINT STACK_PREPARE_TURN = 0x446550; // (stack): what the game calls before 0x446440
+constexpr UINT STACK_TURN = 0x446440;         // (stack, BOOL8 animate): turns the stack around
+constexpr UINT STACK_SECOND_HEX = 0x4463C0;   // (stack) -> hex
+constexpr UINT IS_AI_CONTROLLED = 0x474520;   // (combat, stack) -> BOOL8
+constexpr UINT DAMAGE_WALL = 0x465570;        // (combat, catapultTarget 0..7, damage)
+constexpr UINT HERO_WEARS_ART = 0x4D9460;     // (hero, artifact) -> BOOL8
+constexpr UINT RANDOM_RANGE = 0x50C7C0;       // fastcall (min, max)
+constexpr UINT DELAY_MS = 0x4F8A50;           // fastcall (ms): waits, processing messages
+constexpr UINT ERT_STRING = 0x776620;         // cdecl (index) -> char*: ERA string by z index > 1000
+} // namespace fn
+
+namespace adr
+{
+constexpr UINT COMBAT_SPEED = 0x69883C;        // INT32 option 0..2
+constexpr UINT COMBAT_SPEED_FACTOR = 0x63CF7C; // FLOAT[3]: 1.0, 0.63, 0.4
+constexpr UINT BATTLE_RECT = 0x694F68;         // INT32 left, top, right, bottom of the battlefield on screen
+constexpr UINT CRANIM_TABLE = 0x67FF74;        // pointer to cranim entries, 0x54 bytes each
+constexpr UINT MAGIC_TYPE_OPERAND = 0x43E503;  // operand of "mov eax,[eax*4+MagicAni.Type]" (WoG moves the table)
+constexpr UINT LOCAL_Z = 0xA46D28;             // z-1 .. z-10 of the current ERM function
+} // namespace adr
+
+// ------------------------------------------------------------------------------------------------
+// Shared helpers (MvCore.cpp)
+// ------------------------------------------------------------------------------------------------
+H3CombatManager *Combat();                 // in battle, battle window created
+bool CanAnimate(H3CombatManager *combat);  // window shown, not a quick (hidden) battle, not finished
+H3CombatCreature *StackById(H3CombatManager *combat, INT32 id); // any existing slot (dead included)
+H3CombatCreature *LiveStack(H3CombatManager *combat, INT32 id); // on the battlefield and alive
+bool IsLive(const H3CombatCreature *stack);
+INT32 StackId(const H3CombatCreature *stack);
+INT32 SecondHex(const H3CombatCreature *stack);
+H3CombatSquare &Square(H3CombatManager *combat, INT32 hex);
+H3CombatCreature *StackOnHex(H3CombatManager *combat, INT32 hex);
+
+// ERM string argument: literal ^text^, z1..z1000, z-1..z-10 or a temporary ERA string. nullptr if none.
+const char *ErmString(INT32 index);
+
+void Redraw(H3CombatManager *combat, INT32 show, INT32 recalc, INT32 full, INT32 delayMs, INT32 background,
+            INT32 wait);
+void ShowBattlefield(H3CombatManager *combat); // blits the battlefield rectangle of the screen buffer
+INT32 ScaledDelay(float baseMs);               // ms * combat speed factor (what the game does)
+void PlaySoundName(const char *wavName);
+
+// Calls the ERM function !?FU(name) if a script defines it. args[0..15] = x1..x16, results = x1..x16 after it.
+bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 *results);
+
+// Hook bookkeeping for MVB_Debug.
+enum HookBit : UINT
+{
+    HOOK_ACTION_START = 1 << 0,
+    HOOK_FIRST_TURN = 1 << 1,
+    HOOK_AI_CONTROL = 1 << 2,
+    HOOK_FIRST_STRIKE = 1 << 3,
+    HOOK_SHOT_BLOCK = 1 << 4,
+    HOOK_RESIST = 1 << 5, // at least one resist roll site
+    HOOK_MAGIC_TYPE = 1 << 6,
+};
+extern UINT hookBits;
+extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
+bool CodeMatches(UINT address, const char *hexBytes);
+bool IsCallTo(UINT address, UINT target);
+UINT CallTarget(UINT address); // target of "call rel32" at address, 0 if not a call
+
+// Module entry points
+void RegisterAnimations();
+void ResetAnimationQueues();
+void RegisterStackFunctions();
+void RegisterRules();
+void InstallRuleHooks(PatcherInstance *pi);
+void ResetBattleState(); // per battle data (stack flags, queues)
+void ResetGameState();   // per game data (creature type settings)
+} // namespace mvb

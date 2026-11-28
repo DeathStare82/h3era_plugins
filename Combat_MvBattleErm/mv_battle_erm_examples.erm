@@ -1,0 +1,91 @@
+ZVSE2
+
+; Combat_MvBattleErm (MV_BattleErm) examples. Put this file into the Data\s folder of a test map or mod.
+; Only Example 0 is on. To turn an example on, replace the first character * with ! on its lines.
+; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
+
+; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
+;   Expected: version 1, hooks 127, resist sites 9.
+!?BA0;
+!!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (127 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
+
+; Example 1 (off): first-turn BG1 and every other BG1 - show whose turn it is.
+*?BG1;
+*!BG:N?y1;
+*!IF:M^Turn of stack %y1 (round %v997)^;
+
+; Example 2 (off): a DEF on 3 hexes at once, then on 50 hexes built in a loop.
+*?BG1;
+*!FU(MVB_HexDefAdd):P3/40/41/42;
+*!FU(MVB_HexDefPlay):P^MyBoom.def^/0/80;
+*!re i/0/49;
+*!VRy1:Si;
+*!VRy1:*3;
+*!FU(MVB_HexDefAdd):P1/y1;
+*!en;
+*!FU(MVB_HexDefPlay):P^MyBoom.def^/1/80;
+
+; Example 3 (off): a DEF on every stack of side 1 at the same time, with their "getting hit" animation.
+*?BG1;
+*!FU(MVB_StackDefAddSide):P1;
+*!FU(MVB_StackDefPlay):P^MyCurse.def^/1/90/1;
+
+; Example 4 (off): missiles. From the acting stack to stack 21 like a real shot, then a free fireball between hexes.
+*?BG1;
+*!BG:N?y1;
+*!FU(MVB_MissileStack):P^MyArrow.def^/y1/21;
+*!FU(MVB_Missile):P^MyFireball.def^/20/120/30/25/1/0/-30/-30;
+
+; Example 5 (off): every stack of side 0 plays its straight shooting animation together, and stays on the last frame.
+*?BG1;
+*!FU(MVB_StackAnimAddSide):P0;
+*!FU(MVB_StackAnimPlay):P15/80/2;
+
+; Example 6 (off): the hero of side 0 casts: hands up, a spell effect on side 1, then the rest of the motion.
+*?BG1;
+*!FU(MVB_HeroCast):P0/1;
+*!FU(MVB_StackDefAddSide):P1;
+*!FU(MVB_StackDefPlay):P^MyBolt.def^/1/80/1;
+*!FU(MVB_HeroCast):P0/2;
+
+; Example 7 (off): which way the defender looks when it is hit.
+*?MF1;
+*!MF:N?y1;
+*!FU(MVB_GetFacing):Py1/?y2/?y3/?y4;
+*!IF:M^Stack %y1 looks right: %y2 (normal: %y4), second hex %y3^;
+
+; Example 8 (off): one message per action really carried out (BG0 replacement), stack actions only.
+*?FU(MVB_OnBattleActionStart);
+*!IF&x8=0:M^Action %x1 by stack %x2 to hex %x3 (AI: %x7)^;
+
+; Example 9 (off): only the real resist rolls of cast spells (MR replacement).
+*?FU(MVB_OnSpellResist);
+*!IF:M^Spell %x1 on stack %x2: resisted %x3 (chance %x4%%, roll %x5)^;
+; force Blind (62) to be resisted:
+*!VRx3&x1=62:S1;
+
+; Example 10 (off): per-battle abilities set for creature types. Put your own creature numbers.
+;   32/33 Stone/Iron Golem first strike (switch the Typhon editor's first strike off for them),
+;   41 Titans block enemy shots, and creature 150 is always moved by the AI.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetFirstStrikeType):P32/1;
+*!FU(MVB_SetFirstStrikeType):P33/1;
+*!FU(MVB_SetShotBlockType):P41/1;
+*!FU(MVB_SetAIControlType):P150/1;
+
+; Example 11 (off): the acting stack becomes AI controlled for the rest of the battle if it is creature 150.
+*?BG1;
+*!BG:N?y1;
+*!BMy1:T?y2;
+*!FU(MVB_SetAIControl)&y2=150:Py1/1;
+
+; Example 12 (off): remove stack 21 (first stack of side 1) at once: no death animation, no corpse, no fade.
+*?BG1;
+*!FU(MVB_RemoveStack):P1/21;
+
+; Example 13 (off): siege - 1 damage to the gate, then read what is left.
+*?BG1;
+*!FU(MVB_SiegeDamage):P3/1/0/?y1;
+*!FU(MVB_GetSiegeWall):P3/?y2/?y3;
+*!IF:M^Gate hp %y2, standing %y3^;
