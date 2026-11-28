@@ -21,8 +21,15 @@ constexpr float BLOCK_RADIUS = 20.0f; // pixels from a hex centre; hexes are 44 
 // ------------------------------------------------------------------------------------------------
 std::vector<INT8> typeFirstStrike, typeShotBlock, typeAiControl; // by creature type, kept for the whole session
 INT8 stackFirstStrike[STACK_IDS], stackShotBlock[STACK_IDS], stackAiControl[STACK_IDS]; // per battle, -1 = type
-bool firstTurnBg1 = true;
+// !?BG1 is the "after an action" trigger: WoG's and mods' BG1 scripts work with what they saved in the BG0 before it.
+// Fired for the first turn there was no such action, so those scripts ran on leftovers (from the previous battle) and
+// could, for example, end the first stack's turn. So this is off unless a script asks for it; MVB_OnTurnStart is the
+// safe way to handle the first turn.
+bool firstTurnBg1 = false;
 bool firstTurnPending = false;
+UINT32 turnSerial = 0;              // changes whenever an action ends a stack's turn
+UINT32 turnEventSerial = 0xFFFFFFFF; // turnSerial and stack of the turn MVB_OnTurnStart was last called for
+INT32 turnEventStack = -1;
 
 INT32 TypeValue(const std::vector<INT8> &values, INT32 type)
 {
@@ -103,7 +110,7 @@ void __stdcall OnGetAiControl(Era::TEvent *) { GetStack(stackAiControl, typeAiCo
 void __stdcall OnSetAiControlType(Era::TEvent *) { SetTypeValue(typeAiControl, Era::x[1], Clamp(Era::x[2], 0, 1)); }
 void __stdcall OnGetAiControlType(Era::TEvent *) { Era::x[2] = TypeValue(typeAiControl, Era::x[1]); }
 
-// !!FU(MVB_FirstTurnBG1):P(1 = on (default), 0 = off);
+// !!FU(MVB_FirstTurnBG1):P(1 = on, 0 = off (default));
 void __stdcall OnFirstTurnBg1(Era::TEvent *) { firstTurnBg1 = Era::x[1] != 0; }
 
 // ------------------------------------------------------------------------------------------------
@@ -155,28 +162,27 @@ INT32 __stdcall HookDoAction(HiHook *hook, H3CombatManager *combat, INT32 messag
         }
         inActionEvent = false;
     }
+    // A hero's spell leaves the stack's turn running; every other action ends it (a morale bonus or a waiting
+    // stack gets a new turn afterwards).
+    if (combat && !IsHeroAction(Field<INT32>(combat, cm::ACTION)))
+        ++turnSerial;
     return THISCALL_3(INT32, hook->GetDefaultFunc(), combat, message, argument);
 }
 
 // ------------------------------------------------------------------------------------------------
-// BG1 for the stack that gets the very first turn
+// MVB_OnTurnStart: the start of every stack's turn, the first turn of the battle included
 // ------------------------------------------------------------------------------------------------
-bool inFirstTurnEvent = false;
+bool inTurnEvent = false;
 
-// 0x473DA7 "mov eax,[ebx+3Ch]; test eax,eax": the battle loop looks whether an action is already chosen for the
-// acting stack; if not it asks the player (0x4746B0) or the AI (0x477810). After every action !?BG1 runs just
-// before this point; for the first turn of the battle nothing does, so it is fired here once.
-int __stdcall HookBeforeTurnDecision(LoHook *, HookContext *c)
+INT32 CurrentStackId(H3CombatManager *combat)
 {
-    if (!firstTurnPending || !firstTurnBg1 || inFirstTurnEvent)
-        return EXEC_DEFAULT;
-    H3CombatManager *combat = reinterpret_cast<H3CombatManager *>(c->ebx);
-    if (combat != H3CombatManager::Get() || Field<UINT8>(combat, cm::TACTICS) || Field<INT32>(combat, cm::FINISHED))
-        return EXEC_DEFAULT;
-    firstTurnPending = false;
-    if (Field<INT32>(combat, cm::ACTION) != 0 || !Era::FireErmEvent)
-        return EXEC_DEFAULT;
-    inFirstTurnEvent = true;
+    const INT32 side = Field<INT32>(combat, cm::CUR_SIDE);
+    const INT32 index = Field<INT32>(combat, cm::CUR_INDEX);
+    return side >= 0 && side <= 1 && index >= 0 && index < SIDE_STACKS ? side * SIDE_STACKS + index : -1;
+}
+
+void FireFirstTurnBg1()
+{
     INT32 *arguments = Era::GetArgXVars ? *Era::GetArgXVars() : nullptr;
     INT32 saved[16];
     if (arguments)
@@ -188,8 +194,46 @@ int __stdcall HookBeforeTurnDecision(LoHook *, HookContext *c)
     Era::FireErmEvent(TRIGGER_BG1);
     if (arguments)
         std::memcpy(arguments, saved, sizeof(saved));
-    inFirstTurnEvent = false;
-    return EXEC_DEFAULT; // the original instruction now reads the action !?BG1 may have set
+}
+
+// 0x473DA7 "mov eax,[ebx+3Ch]; test eax,eax": the battle loop looks whether an action is already chosen for the
+// acting stack; if not it asks the player (0x4746B0) or the AI (0x477810), otherwise it carries the action out.
+// Every action passes here; a player's turn passes many times (once per message), so the turn is remembered.
+// After an action !?BG1 has already run (it follows the action), so MVB_OnTurnStart comes after it.
+int __stdcall HookBeforeTurnDecision(LoHook *, HookContext *c)
+{
+    if (inTurnEvent)
+        return EXEC_DEFAULT;
+    H3CombatManager *combat = reinterpret_cast<H3CombatManager *>(c->ebx);
+    if (combat != H3CombatManager::Get() || Field<UINT8>(combat, cm::TACTICS) || Field<INT32>(combat, cm::FINISHED) ||
+        !Field<INT32>(combat, cm::LOCAL_TURN))
+        return EXEC_DEFAULT;
+    const INT32 stackId = CurrentStackId(combat);
+    if (stackId < 0 || (turnSerial == turnEventSerial && stackId == turnEventStack))
+        return EXEC_DEFAULT;
+    turnEventSerial = turnSerial;
+    turnEventStack = stackId;
+    const bool firstTurn = firstTurnPending;
+    firstTurnPending = false;
+
+    inTurnEvent = true;
+    if (firstTurn && firstTurnBg1 && Field<INT32>(combat, cm::ACTION) == 0 && Era::FireErmEvent)
+        FireFirstTurnBg1();
+    const INT32 current = CurrentStackId(combat); // a script may have changed it with BG:N
+    H3CombatCreature *stack = current >= 0 ? StackById(combat, current) : nullptr;
+    if (stack)
+    {
+        INT32 args[5];
+        args[0] = current;
+        args[1] = Field<INT32>(combat, cm::ACTIVE_SIDE);
+        args[2] = firstTurn ? 1 : 0;
+        args[3] = INT32(THISCALL_2(BOOL8, fn::IS_AI_CONTROLLED, combat, stack) != 0);
+        args[4] = Field<INT32>(combat, cm::ACTION);
+        CallErmFunction("MVB_OnTurnStart", args, 5, nullptr);
+    }
+    turnEventStack = CurrentStackId(combat);
+    inTurnEvent = false;
+    return EXEC_DEFAULT; // the original instruction now reads the action a script may have set with BG:A
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -523,7 +567,7 @@ void __stdcall OnGetSiegeWall(Era::TEvent *)
     Era::x[3] = Field<INT32>(combat, cm::WALL_ALIVE + element * 4) ? 1 : 0;
 }
 
-// !!FU(MVB_Debug):P?(version)/?(active hooks)/?(resist sites)/?(first-turn BG1 on);
+// !!FU(MVB_Debug):P?(version)/?(active hooks)/?(resist sites)/?(first-turn BG1 on, 0 by default);
 void __stdcall OnDebug(Era::TEvent *)
 {
     Era::x[1] = PLUGIN_VERSION;
@@ -540,11 +584,23 @@ void ResetStacks()
     noRetaliationAfter = nullptr;
 }
 
+void NewBattleTurns()
+{
+    firstTurnPending = true;
+    turnEventStack = -1;
+}
+
 void __stdcall OnBattleStart(Era::TEvent *)
 {
     ResetStacks();
     ResetAnimationQueues();
-    firstTurnPending = true;
+    NewBattleTurns();
+}
+
+// Also fired when a battle is started again without OnBeforeBattleUniversal (the BattleReplay plugin).
+void __stdcall OnBattlefieldVisible(Era::TEvent *)
+{
+    NewBattleTurns();
 }
 
 void __stdcall OnBattleEnd(Era::TEvent *)
@@ -560,6 +616,7 @@ void ResetBattleState()
     ResetStacks();
     ResetAnimationQueues();
     firstTurnPending = false;
+    turnEventStack = -1;
 }
 
 void ResetGameState()
@@ -589,6 +646,7 @@ void RegisterRules()
     // ERA calls plugin handlers of an event before the ERM code of it, so per-battle settings made in
     // !?FU(OnBeforeBattleUniversal) by scripts survive this reset.
     Era::RegisterHandler(OnBattleStart, "OnBeforeBattleUniversal");
+    Era::RegisterHandler(OnBattlefieldVisible, "OnBattlefieldVisible");
     Era::RegisterHandler(OnBattleEnd, "OnAfterBattleUniversal");
 }
 

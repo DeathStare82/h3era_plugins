@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 1;
+constexpr INT32 PLUGIN_VERSION = 2;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -38,6 +38,7 @@ constexpr UINT HERO_ANIM_FRAME = 0x53EC; // INT32[2]
 constexpr UINT HERO_DEF = 0x5404;        // H3LoadedDef *[2]
 constexpr UINT STACK_COUNT = 0x54BC;     // INT32[2]
 constexpr UINT STACKS = 0x54CC;          // H3CombatCreature[2][21], 0x548 bytes each
+constexpr UINT LOCAL_TURN = 0x132B4;     // 1 = the acting side is decided on this PC (0 = remote side of a network battle)
 constexpr UINT CUR_SIDE = 0x132B8;       // acting stack (BG:N)
 constexpr UINT CUR_INDEX = 0x132BC;
 constexpr UINT ACTIVE_SIDE = 0x132C0;
@@ -144,7 +145,7 @@ bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 
 enum HookBit : UINT
 {
     HOOK_ACTION_START = 1 << 0,
-    HOOK_FIRST_TURN = 1 << 1,
+    HOOK_FIRST_TURN = 1 << 1,   // MVB_OnTurnStart (and the optional first-turn BG1)
     HOOK_AI_CONTROL = 1 << 2,
     HOOK_FIRST_STRIKE = 1 << 3,
     HOOK_SHOT_BLOCK = 1 << 4,

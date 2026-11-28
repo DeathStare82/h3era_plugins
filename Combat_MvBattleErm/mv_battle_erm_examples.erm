@@ -5,15 +5,16 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 1, hooks 127, resist sites 9.
+;   Expected: version 2, hooks 127, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
 !!IF:M^MV_BattleErm: version %y1, hooks %y2 (127 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
 
-; Example 1 (off): first-turn BG1 and every other BG1 - show whose turn it is.
-*?BG1;
-*!BG:N?y1;
-*!IF:M^Turn of stack %y1 (round %v997)^;
+; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
+;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
+;   BG:A (and BG:D, BG:S) set here becomes the action of this turn, like in BG1.
+*?FU(MVB_OnTurnStart);
+*!IF:M^Turn of stack %x1 (side %x2, first turn %x3, AI %x4)^;
 
 ; Example 2 (off): a DEF on 3 hexes at once, then on 50 hexes built in a loop.
 *?BG1;
@@ -74,11 +75,10 @@ ZVSE2
 *!FU(MVB_SetShotBlockType):P41/1;
 *!FU(MVB_SetAIControlType):P150/1;
 
-; Example 11 (off): the acting stack becomes AI controlled for the rest of the battle if it is creature 150.
-*?BG1;
-*!BG:N?y1;
-*!BMy1:T?y2;
-*!FU(MVB_SetAIControl)&y2=150:Py1/1;
+; Example 11 (off): a stack of creature 150 is moved by the AI from its first turn on.
+*?FU(MVB_OnTurnStart);
+*!BMx1:T?y2;
+*!FU(MVB_SetAIControl)&y2=150:Px1/1;
 
 ; Example 12 (off): remove stack 21 (first stack of side 1) at once: no death animation, no corpse, no fade.
 *?BG1;
