@@ -93,13 +93,27 @@ void Redraw(H3CombatManager *combat, INT32 show, INT32 recalc, INT32 full, INT32
     THISCALL_7(void, fn::REDRAW, combat, show, recalc, full, delayMs, background, wait);
 }
 
+void BattleOrigin(H3CombatManager *combat, INT32 &x, INT32 &y)
+{
+    x = 0;
+    y = 0;
+    const H3BaseDlg *dlg = combat ? reinterpret_cast<const H3BaseDlg *>(Field<void *>(combat, cm::DLG)) : nullptr;
+    if (dlg)
+    {
+        x = dlg->GetX();
+        y = dlg->GetY();
+    }
+}
+
 void ShowBattlefield(H3CombatManager *combat)
 {
     if (!combat || THISCALL_1(BOOL8, fn::IS_HIDDEN_BATTLE, combat) || !Field<INT32>(combat, cm::VISIBLE))
         return;
     const INT32 *rect = reinterpret_cast<const INT32 *>(adr::BATTLE_RECT);
-    THISCALL_5(void, fn::SCREEN_REDRAW, H3WindowManager::Get(), rect[0], rect[1], rect[2] - rect[0] + 1,
-               rect[3] - rect[1] + 1);
+    INT32 originX, originY;
+    BattleOrigin(combat, originX, originY);
+    THISCALL_5(void, fn::SCREEN_REDRAW, H3WindowManager::Get(), rect[0] + originX, rect[1] + originY,
+               rect[2] - rect[0] + 1, rect[3] - rect[1] + 1);
 }
 
 INT32 ScaledDelay(float baseMs)

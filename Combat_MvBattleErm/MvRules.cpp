@@ -567,13 +567,19 @@ void __stdcall OnGetSiegeWall(Era::TEvent *)
     Era::x[3] = Field<INT32>(combat, cm::WALL_ALIVE + element * 4) ? 1 : 0;
 }
 
-// !!FU(MVB_Debug):P?(version)/?(active hooks)/?(resist sites)/?(first-turn BG1 on, 0 by default);
+// !!FU(MVB_Debug):P?(version)/?(active hooks)/?(resist sites)/?(first-turn BG1 on, 0 by default)/?(combat window x)/?(y);
 void __stdcall OnDebug(Era::TEvent *)
 {
     Era::x[1] = PLUGIN_VERSION;
     Era::x[2] = INT32(hookBits);
     Era::x[3] = resistSites;
     Era::x[4] = firstTurnBg1 ? 1 : 0;
+    INT32 originX = 0, originY = 0; // where the combat window is on the screen (0/0 without HD mod or before battle)
+    H3CombatManager *combat = H3CombatManager::Get();
+    if (combat && Field<void *>(combat, cm::DLG))
+        BattleOrigin(combat, originX, originY);
+    Era::x[5] = originX;
+    Era::x[6] = originY;
 }
 
 void ResetStacks()

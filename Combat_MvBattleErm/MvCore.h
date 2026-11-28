@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 2;
+constexpr INT32 PLUGIN_VERSION = 4;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -134,6 +134,11 @@ const char *ErmString(INT32 index);
 
 void Redraw(H3CombatManager *combat, INT32 show, INT32 recalc, INT32 full, INT32 delayMs, INT32 background,
             INT32 wait);
+// Where battlefield point (0,0) is on the screen. Squares and BATTLE_RECT are counted from the corner of the combat
+// window; without HD mod that corner is the corner of the screen, with HD mod the window is moved (to the middle of
+// a bigger screen) and HD adds the offset inside the game's own battle drawing. Drawing straight on the screen buffer
+// (0x47B610, 0x47BA90, 0x603190) has to add it, as other plugins do (CombatCreatureHealthBar).
+void BattleOrigin(H3CombatManager *combat, INT32 &x, INT32 &y);
 void ShowBattlefield(H3CombatManager *combat); // blits the battlefield rectangle of the screen buffer
 INT32 ScaledDelay(float baseMs);               // ms * combat speed factor (what the game does)
 void PlaySoundName(const char *wavName);

@@ -5,7 +5,7 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 2, hooks 127, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
+;   Expected: version 4, hooks 127, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
 !!IF:M^MV_BattleErm: version %y1, hooks %y2 (127 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;

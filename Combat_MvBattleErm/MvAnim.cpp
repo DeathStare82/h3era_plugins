@@ -102,19 +102,56 @@ void WriteInt(INT32 *where, INT32 value)
     }
 }
 
-void DrawOnScreen(H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y, bool mirror, bool transparent)
+// Draws a DEF frame with one of the game's DEF blitters, which share their arguments:
+//   0x47BA90 (spell animations on hexes, as 0x496590 uses it), 0x47B610 (missiles, as 0x43F4AA uses it)
+//   (group, frame, srcX, srcY, srcWidth, srcHeight, buffer, x, y, bufferWidth, bufferHeight, pitch, mirror, flag)
+// x, y are battlefield coordinates (as squares give them). The buffer handed over is the battlefield part of the
+// screen (BattleOrigin + BATTLE_RECT), so the blitter's own clipping keeps the picture inside the battlefield:
+// with HD mod the area around the combat window (HD panels, adventure map) is never redrawn during the animation,
+// and a picture reaching into it would leave a trail there. The bottom panel of the combat window stays untouched
+// too. The pixel size is the same for every 16-bit picture of the game (2 bytes, 4 in HD mod's 32-bit mode).
+void DrawDefOnBattlefield(H3CombatManager *combat, UINT blitter, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x,
+                          INT32 y, bool mirror, INT32 flag)
 {
-    // 0x47BA90, as 0x496590 draws spell animations on hexes.
-    def->DrawTransparent(frame, H3WindowManager::Get()->screenPcx16, x, y, transparent ? TRUE : FALSE,
-                         mirror ? TRUE : FALSE, group, 0, 0);
+    H3LoadedPcx16 *screen = H3WindowManager::Get()->screenPcx16;
+    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return;
+    INT32 originX, originY;
+    BattleOrigin(combat, originX, originY);
+    PUINT8 buffer = screen->buffer;
+    INT32 width = screen->width;
+    INT32 height = screen->height;
+    x += originX;
+    y += originY;
+
+    const INT32 *rect = reinterpret_cast<const INT32 *>(adr::BATTLE_RECT);
+    const INT32 left = (std::max)(originX + rect[0], 0);
+    const INT32 top = (std::max)(originY + rect[1], 0);
+    const INT32 right = (std::min)(originX + rect[2] + 1, screen->width);
+    const INT32 bottom = (std::min)(originY + rect[3] + 1, screen->height);
+    const INT32 pixelSize = screen->scanlineSize / screen->width;
+    if ((pixelSize == 2 || pixelSize == 4) && right > left && bottom > top)
+    {
+        buffer += top * screen->scanlineSize + left * pixelSize;
+        width = right - left;
+        height = bottom - top;
+        x -= left;
+        y -= top;
+    }
+    THISCALL_15(void, blitter, def, group, frame, 0, 0, def->widthDEF, def->heightDEF, buffer, x, y, width, height,
+                screen->scanlineSize, mirror ? 1 : 0, flag);
 }
 
-void DrawMissileOnScreen(H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y, bool mirror)
+void DrawOnScreen(H3CombatManager *combat, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y, bool mirror,
+                  bool transparent)
 {
-    // 0x47B610, the call the game's own missile flight uses (0x43F4AA).
-    H3LoadedPcx16 *screen = H3WindowManager::Get()->screenPcx16;
-    THISCALL_15(void, 0x47B610, def, group, frame, 0, 0, def->widthDEF, def->heightDEF, screen->buffer, x, y,
-                screen->width, screen->height, screen->scanlineSize, mirror ? 1 : 0, 1);
+    DrawDefOnBattlefield(combat, 0x47BA90, def, group, frame, x, y, mirror, transparent ? 1 : 0);
+}
+
+void DrawMissileOnScreen(H3CombatManager *combat, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y,
+                         bool mirror)
+{
+    DrawDefOnBattlefield(combat, 0x47B610, def, group, frame, x, y, mirror, 1);
 }
 
 void PlayStackSound(const H3CombatCreature *stack, INT32 group)
@@ -256,7 +293,7 @@ void __stdcall OnHexDefPlay(Era::TEvent *)
         // then the battlefield rectangle onto the screen.
         Redraw(combat, 0, 0, 0, delay, 1, 1);
         for (const Point &p : points)
-            DrawOnScreen(def, 0, frame, p.x, p.y, mirror, transparent);
+            DrawOnScreen(combat, def, 0, frame, p.x, p.y, mirror, transparent);
         ShowBattlefield(combat);
     }
     Redraw(combat, 1, 0, 0, 0, 1, 0);
@@ -451,7 +488,7 @@ void FlyMissile(const char *function, H3CombatManager *combat, INT32 nameArg, IN
         const INT32 y = fromY + dy * step / steps;
         const INT32 frame = mode == 0 ? angleFrame : step % frames;
         Redraw(combat, 0, 0, 0, delay, 1, 1);
-        DrawMissileOnScreen(def, group, frame, x - width / 2, y - height / 2, mirror);
+        DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
         ShowBattlefield(combat);
     }
     Redraw(combat, 1, 0, 0, 0, 1, 0);
@@ -519,7 +556,8 @@ void __stdcall OnMissileStack(Era::TEvent *)
                Arg(6), angleCreature, Arg(8));
 }
 
-// !!FU(MVB_MissilePx):P^def^/(x1)/(y1)/(x2)/(y2)/(speed)/(delay)/(mode)/(angle creature)/^sound^;   screen pixels
+// !!FU(MVB_MissilePx):P^def^/(x1)/(y1)/(x2)/(y2)/(speed)/(delay)/(mode)/(angle creature)/^sound^;
+//   battlefield pixels: (0,0) = top left corner of the combat window, wherever HD mod puts it
 void __stdcall OnMissilePx(Era::TEvent *)
 {
     FlyMissile("MVB_MissilePx", Combat(), Arg(1), Arg(2), Arg(3), Arg(4), Arg(5), Arg(6), Arg(7), Arg(8), Arg(9),
