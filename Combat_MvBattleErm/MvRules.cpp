@@ -471,13 +471,19 @@ INT32 Read(const HookContext *c, Source source, INT32 fixed)
 int __stdcall HookResistRoll(LoHook *hook, HookContext *c)
 {
     const UINT address = hook->GetAddress();
-    INT32 roll = FASTCALL_2(INT32, fn::RANDOM_RANGE, 1, 100); // the call this hook replaces: one roll, as before
-    for (INT32 i = 0; i < RESIST_SITE_COUNT; ++i)
+    INT32 siteIndex = -1;
+    for (INT32 i = 0; i < RESIST_SITE_COUNT && siteIndex < 0; ++i)
+        if (RESIST_SITES[i].call == address)
+            siteIndex = i;
+    const H3CombatCreature *target =
+        siteIndex >= 0 ? reinterpret_cast<const H3CombatCreature *>(Read(c, RESIST_SITES[siteIndex].stack, 0)) : nullptr;
+    // The call this hook replaces: one roll, as before. ERA tells its rolls apart in network battles by the
+    // calling address and a number (the stack, 0x50C7C0 hook); the plugin's own calls use the stack and the site.
+    INT32 roll = BattleRandom(1, 100, RandomParam(target ? StackId(target) : 0, RANDOM_RESIST + siteIndex));
+    for (INT32 i = siteIndex; i >= 0 && i < RESIST_SITE_COUNT; i = RESIST_SITE_COUNT) // the one site, if found
     {
         const ResistSite &site = RESIST_SITES[i];
-        if (site.call != address)
-            continue;
-        const H3CombatCreature *stack = reinterpret_cast<const H3CombatCreature *>(Read(c, site.stack, 0));
+        const H3CombatCreature *stack = target;
         if (resistMode[i] == RESIST_WOG_NO_MAGIC && stack)
         {
             const INT32 type = Field<INT32>(stack, st::TYPE);
@@ -567,7 +573,8 @@ void __stdcall OnGetSiegeWall(Era::TEvent *)
     Era::x[3] = Field<INT32>(combat, cm::WALL_ALIVE + element * 4) ? 1 : 0;
 }
 
-// !!FU(MVB_Debug):P?(version)/?(active hooks)/?(resist sites)/?(first-turn BG1 on, 0 by default)/?(combat window x)/?(y);
+// !!FU(MVB_Debug):P?(version)/?(active hooks)/?(resist sites)/?(first-turn BG1 on, 0 by default)/?(combat window x)/?(y)/
+//                   ?(luck/morale checks that met changed game code: 1 melee luck, 2 shot luck, 4 good, 8 bad morale);
 void __stdcall OnDebug(Era::TEvent *)
 {
     Era::x[1] = PLUGIN_VERSION;
@@ -580,6 +587,7 @@ void __stdcall OnDebug(Era::TEvent *)
         BattleOrigin(combat, originX, originY);
     Era::x[5] = originX;
     Era::x[6] = originY;
+    Era::x[7] = INT32(RollFallbacks());
 }
 
 void ResetStacks()
@@ -623,11 +631,13 @@ void ResetBattleState()
     ResetAnimationQueues();
     firstTurnPending = false;
     turnEventStack = -1;
+    ResetExtraBattle();
 }
 
 void ResetGameState()
 {
     ResetBattleState();
+    ResetExtraGame();
 }
 
 void RegisterRules()

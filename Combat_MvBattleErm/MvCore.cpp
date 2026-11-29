@@ -161,6 +161,32 @@ bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 
     return true;
 }
 
+bool ErmFunctionExists(const char *name)
+{
+    return Era::GetAssocVarIntValue && Era::GetAssocVarIntValue(name) > 0;
+}
+
+INT32 RandomParam(INT32 stackId, INT32 purpose)
+{
+    return stackId * 64 + purpose;
+}
+
+INT32 BattleRandom(INT32 minValue, INT32 maxValue, INT32 freeParam)
+{
+    using FreeRandom = int(__stdcall *)(int, int, int);
+    static FreeRandom freeRandom = nullptr;
+    static bool looked = false;
+    if (!looked)
+    {
+        looked = true; // era.h fills missing exports with stubs, so look the real one up
+        if (HMODULE era = GetModuleHandleA("era.dll"))
+            freeRandom = reinterpret_cast<FreeRandom>(GetProcAddress(era, "RandomRangeWithFreeParam"));
+    }
+    if (freeRandom)
+        return freeRandom(minValue, maxValue, freeParam);
+    return FASTCALL_2(INT32, fn::RANDOM_RANGE, minValue, maxValue);
+}
+
 bool CodeMatches(UINT address, const char *hexBytes)
 {
     const UINT8 *code = reinterpret_cast<const UINT8 *>(address);
@@ -171,10 +197,13 @@ bool CodeMatches(UINT address, const char *hexBytes)
             ++p;
         if (!*p)
             break;
-        char pair[3] = {p[0], p[1], 0};
-        const UINT8 expected = UINT8(std::strtoul(pair, nullptr, 16));
-        if (*code != expected)
-            return false;
+        if (p[0] != '?') // "??" = any byte (constants a mod may have changed)
+        {
+            char pair[3] = {p[0], p[1], 0};
+            const UINT8 expected = UINT8(std::strtoul(pair, nullptr, 16));
+            if (*code != expected)
+                return false;
+        }
         ++code;
         p += 2;
     }

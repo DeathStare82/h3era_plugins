@@ -28,6 +28,7 @@
     <ClCompile Include="MvAnim.cpp" />
     <ClCompile Include="MvStacks.cpp" />
     <ClCompile Include="MvRules.cpp" />
+    <ClCompile Include="MvExtras.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />

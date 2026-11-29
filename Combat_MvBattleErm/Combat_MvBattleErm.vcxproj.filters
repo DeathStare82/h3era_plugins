@@ -34,6 +34,9 @@
     <ClCompile Include="MvRules.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MvExtras.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\headers\Era\era.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

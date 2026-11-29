@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 4;
+constexpr INT32 PLUGIN_VERSION = 9;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -61,14 +61,21 @@ namespace st
 {
 constexpr UINT MAGIC_TARGET = 0x20; // BOOL8: the magic animation (cm::MAGIC_DEF) is drawn on this stack
 constexpr UINT TYPE = 0x34;
+constexpr UINT DESTINATION = 0x1C; // hex a move goes to (0x445748)
 constexpr UINT POSITION = 0x38;
 constexpr UINT ANIM = 0x3C;  // creature DEF group being shown
 constexpr UINT FRAME = 0x40; // frame in that group
 constexpr UINT FACING = 0x44; // 1 = looks right (not mirrored), 0 = looks left (mirrored)
 constexpr UINT COUNT = 0x4C;
+constexpr UINT HEALTH_LOST = 0x58;   // hit points the top creature has lost
+constexpr UINT COUNT_AT_START = 0x60; // resurrection never goes above this (0x5A78B0)
+constexpr UINT LUCKY = 0x70;          // > 0: this attack is lucky (set by the luck roll, 0x441560 / 0x43F67E)
+constexpr UINT MORALE = 0x4E8;        // morale value in battle
+constexpr UINT LUCK = 0x4EC;          // luck value in battle
 constexpr UINT FLAGS = 0x84; // creature flags (info.flags)
 constexpr UINT SIDE = 0xF4;
 constexpr UINT INDEX = 0xF8;
+constexpr UINT HIT_POINTS = 0xC0; // hit points of one creature (info)
 constexpr UINT DEF = 0x164;
 constexpr UINT SOUND_MOVE = 0x170, SOUND_ATTACK = 0x174, SOUND_HIT = 0x178, SOUND_SHOT = 0x17C,
                SOUND_DEATH = 0x180, SOUND_DEFEND = 0x184;
@@ -79,10 +86,19 @@ constexpr UINT RETALIATIONS = 0x454;
 namespace flag
 {
 constexpr UINT DOUBLE_WIDE = 0x1;
+constexpr UINT FLYER = 0x2;
 constexpr UINT SHOOTER = 0x4;
 constexpr UINT NO_RETALIATION = 0x10000;
 constexpr UINT DEAD = 0x200000;  // set by 0x443E40 when a stack leaves the battlefield
 constexpr UINT CLONE = 0x400000; // with 0x10000000: no corpse, faded out by 0x4669E0
+constexpr UINT SUMMONED = 0x10000000;
+constexpr UINT REAL_CLONE = 0x800000;     // H3API "clone" (Clone spell)
+constexpr UINT HAD_MORALE = 0x1000000;    // good morale this round (0x4645CC)
+constexpr UINT DONE = 0x4000000;          // has acted / lost its turn this round (bad morale 0x4647E4)
+constexpr UINT DEFENDING = 0x8000000;     // defended: no good morale (0x46455B)
+constexpr UINT NO_MORALE = 0x20000;       // creature ability: morale does not matter
+constexpr UINT UNDEAD = 0x40000;
+constexpr UINT SIEGE_WEAPON = 0x40;
 } // namespace flag
 
 // ------------------------------------------------------------------------------------------------
@@ -145,6 +161,21 @@ void PlaySoundName(const char *wavName);
 
 // Calls the ERM function !?FU(name) if a script defines it. args[0..15] = x1..x16, results = x1..x16 after it.
 bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 *results);
+bool ErmFunctionExists(const char *name);
+
+// Battle random numbers. ERA's ERA.RandomRangeWithFreeParam when there is one (network battles stay the same on
+// both computers and different rolls of one action differ by the number), else the game's 0x50C7C0.
+enum RandomPurpose : INT32
+{
+    RANDOM_LUCK = 1,
+    RANDOM_GOOD_MORALE,
+    RANDOM_BAD_MORALE,
+    RANDOM_BAD_MORALE_AI,
+    RANDOM_BAD_LUCK,
+    RANDOM_RESIST = 16, // + resist site
+};
+INT32 RandomParam(INT32 stackId, INT32 purpose);
+INT32 BattleRandom(INT32 minValue, INT32 maxValue, INT32 freeParam);
 
 // Hook bookkeeping for MVB_Debug.
 enum HookBit : UINT
@@ -156,6 +187,14 @@ enum HookBit : UINT
     HOOK_SHOT_BLOCK = 1 << 4,
     HOOK_RESIST = 1 << 5, // at least one resist roll site
     HOOK_MAGIC_TYPE = 1 << 6,
+    HOOK_TELEPORT = 1 << 7,  // move + both reach checks
+    HOOK_LUCK = 1 << 8,      // damage calculation
+    HOOK_MR2_HINT = 1 << 9,  // combat messages + resist chance + hint display
+    HOOK_LUCK_ROLL = 1 << 10,   // MVB_OnLuckRoll (melee and shots)
+    HOOK_GOOD_MORALE = 1 << 11, // MVB_OnGoodMorale
+    HOOK_BAD_MORALE = 1 << 12,  // MVB_OnBadMorale
+    HOOK_RESURRECT_DELAY = 1 << 13, // MVB_Resurrect frame delay
+    HOOK_ALL = (1 << 14) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
@@ -163,12 +202,26 @@ bool CodeMatches(UINT address, const char *hexBytes);
 bool IsCallTo(UINT address, UINT target);
 UINT CallTarget(UINT address); // target of "call rel32" at address, 0 if not a call
 
+// Shared animation helpers (MvAnim.cpp)
+bool AnimationRunning(); // an MVB_ animation is being played (they share game fields)
+void ShowError(const char *function, const char *what, const char *detail = nullptr);
+INT32 DefGroupFrames(const H3LoadedDef *def, INT32 group);
+H3LoadedDef *LoadErmDef(const char *function, INT32 nameArg); // reports errors; Dereference() when done
+// DEF on stacks as MVB_StackDefPlay does; false when it cannot be shown (hidden battle, another animation...)
+bool PlayDefOnStacks(H3CombatManager *combat, H3LoadedDef *def, H3CombatCreature *const *stacks, INT32 count,
+                     INT32 position, INT32 delay, const char *sound);
+
 // Module entry points
 void RegisterAnimations();
 void ResetAnimationQueues();
 void RegisterStackFunctions();
 void RegisterRules();
 void InstallRuleHooks(PatcherInstance *pi);
+void RegisterExtras();
+UINT32 RollFallbacks(); // luck/morale checks that found the game's code changed and let it run (bits 1, 2, 4, 8)
+void InstallExtraHooks(PatcherInstance *pi);
+void ResetExtraBattle(); // per battle data of MvExtras.cpp
+void ResetExtraGame();   // per game data of MvExtras.cpp
 void ResetBattleState(); // per battle data (stack flags, queues)
 void ResetGameState();   // per game data (creature type settings)
 } // namespace mvb

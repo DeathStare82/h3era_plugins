@@ -328,6 +328,76 @@ void __stdcall OnStackDefClear(Era::TEvent *)
     stackDefQueue.clear();
 }
 
+// Plays a DEF on several stacks at once with the game's own per-stack magic animation drawing.
+// The stack drawing (0x43E4B5) draws combat->MAGIC_DEF frame MAGIC_FRAME on every stack with MAGIC_TARGET set,
+// positioned by MagicAni[MAGIC_ID].Type and mirrored for stacks that look left. Entry 0 is borrowed for the type.
+void PlayDefOnStacksNow(H3CombatManager *combat, H3LoadedDef *def, H3CombatCreature *const *stacks, INT32 count,
+                        INT32 position, INT32 delay, bool showHit, bool transparent, const char *sound)
+{
+    AnimGuard guard;
+    INT32 *const magicType = reinterpret_cast<INT32 *>(DwordAt(adr::MAGIC_TYPE_OPERAND)); // &MagicAni[0].Type
+    void *const oldDef = Field<void *>(combat, cm::MAGIC_DEF);
+    const INT32 oldId = Field<INT32>(combat, cm::MAGIC_ID);
+    const INT32 oldFrame = Field<INT32>(combat, cm::MAGIC_FRAME);
+    const INT32 oldType = *magicType;
+    WriteInt(magicType, (position & 0xF) | (transparent ? 0x100 : 0));
+    Field<void *>(combat, cm::MAGIC_DEF) = def;
+    Field<INT32>(combat, cm::MAGIC_ID) = 0;
+
+    const INT32 frames = GroupFrames(def, 0);
+    std::vector<INT32> hitFrames(count, 0);
+    INT32 total = frames;
+    for (INT32 i = 0; i < count; ++i)
+    {
+        Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 1;
+        if (showHit && Field<INT32>(stacks[i], st::ANIM) != GROUP_HIT)
+        {
+            hitFrames[i] = GroupFrames(Field<H3LoadedDef *>(stacks[i], st::DEF), GROUP_HIT);
+            if (hitFrames[i] > 0)
+            {
+                Field<INT32>(stacks[i], st::ANIM) = GROUP_HIT;
+                Field<INT32>(stacks[i], st::FRAME) = 0;
+                total = (std::max)(total, hitFrames[i]);
+            }
+        }
+    }
+    PlaySoundName(sound);
+    for (INT32 t = 0; t < total; ++t)
+    {
+        for (INT32 i = 0; i < count; ++i)
+        {
+            if (t >= frames)
+                Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 0;
+            if (hitFrames[i] > 0)
+            {
+                if (t < hitFrames[i])
+                    Field<INT32>(stacks[i], st::FRAME) = t;
+                else if (Field<INT32>(stacks[i], st::ANIM) == GROUP_HIT)
+                {
+                    Field<INT32>(stacks[i], st::ANIM) = GROUP_STANDING;
+                    Field<INT32>(stacks[i], st::FRAME) = 0;
+                }
+            }
+        }
+        Field<INT32>(combat, cm::MAGIC_FRAME) = (std::min)(t, frames - 1);
+        Redraw(combat, 1, 0, 0, delay, 1, 1);
+    }
+    for (INT32 i = 0; i < count; ++i)
+    {
+        Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 0;
+        if (hitFrames[i] > 0 && Field<INT32>(stacks[i], st::ANIM) == GROUP_HIT)
+        {
+            Field<INT32>(stacks[i], st::ANIM) = GROUP_STANDING;
+            Field<INT32>(stacks[i], st::FRAME) = 0;
+        }
+    }
+    Field<void *>(combat, cm::MAGIC_DEF) = oldDef;
+    Field<INT32>(combat, cm::MAGIC_ID) = oldId;
+    Field<INT32>(combat, cm::MAGIC_FRAME) = oldFrame;
+    WriteInt(magicType, oldType);
+    Redraw(combat, 1, 0, 0, 0, 1, 0);
+}
+
 // !!FU(MVB_StackDefPlay):P^def^/(position)/(delay)/(show hit)/(transparent)/^sound^;
 //   position: the game's spell animation types: 0 = on the ground under the stack, 1 = centred on the creature,
 //             2 = above the creature, 3 = the game's type 3
@@ -353,73 +423,8 @@ void __stdcall OnStackDefPlay(Era::TEvent *)
     H3LoadedDef *def = LoadDef("MVB_StackDefPlay", Arg(1));
     if (!def)
         return;
-    AnimGuard guard;
-    const INT32 delay = OrDefault(Arg(3), DEFAULT_FRAME_DELAY);
-    const bool showHit = Arg(4) != 0;
-    INT32 *const magicType = reinterpret_cast<INT32 *>(DwordAt(adr::MAGIC_TYPE_OPERAND)); // &MagicAni[0].Type
-
-    // The stack drawing (0x43E4B5) draws combat->MAGIC_DEF frame MAGIC_FRAME on every stack with MAGIC_TARGET set,
-    // positioned by MagicAni[MAGIC_ID].Type and mirrored for stacks that look left. Borrow entry 0 for the type.
-    void *const oldDef = Field<void *>(combat, cm::MAGIC_DEF);
-    const INT32 oldId = Field<INT32>(combat, cm::MAGIC_ID);
-    const INT32 oldFrame = Field<INT32>(combat, cm::MAGIC_FRAME);
-    const INT32 oldType = *magicType;
-    WriteInt(magicType, (Arg(2) & 0xF) | (Arg(5) ? 0x100 : 0));
-    Field<void *>(combat, cm::MAGIC_DEF) = def;
-    Field<INT32>(combat, cm::MAGIC_ID) = 0;
-
-    const INT32 frames = GroupFrames(def, 0);
-    std::vector<INT32> hitFrames(stacks.size(), 0);
-    INT32 total = frames;
-    for (size_t i = 0; i < stacks.size(); ++i)
-    {
-        Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 1;
-        if (showHit && Field<INT32>(stacks[i], st::ANIM) != GROUP_HIT)
-        {
-            hitFrames[i] = GroupFrames(Field<H3LoadedDef *>(stacks[i], st::DEF), GROUP_HIT);
-            if (hitFrames[i] > 0)
-            {
-                Field<INT32>(stacks[i], st::ANIM) = GROUP_HIT;
-                Field<INT32>(stacks[i], st::FRAME) = 0;
-                total = (std::max)(total, hitFrames[i]);
-            }
-        }
-    }
-    PlaySoundName(ErmString(Arg(6)));
-    for (INT32 t = 0; t < total; ++t)
-    {
-        for (size_t i = 0; i < stacks.size(); ++i)
-        {
-            if (t >= frames)
-                Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 0;
-            if (hitFrames[i] > 0)
-            {
-                if (t < hitFrames[i])
-                    Field<INT32>(stacks[i], st::FRAME) = t;
-                else if (Field<INT32>(stacks[i], st::ANIM) == GROUP_HIT)
-                {
-                    Field<INT32>(stacks[i], st::ANIM) = GROUP_STANDING;
-                    Field<INT32>(stacks[i], st::FRAME) = 0;
-                }
-            }
-        }
-        Field<INT32>(combat, cm::MAGIC_FRAME) = (std::min)(t, frames - 1);
-        Redraw(combat, 1, 0, 0, delay, 1, 1);
-    }
-    for (size_t i = 0; i < stacks.size(); ++i)
-    {
-        Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 0;
-        if (hitFrames[i] > 0 && Field<INT32>(stacks[i], st::ANIM) == GROUP_HIT)
-        {
-            Field<INT32>(stacks[i], st::ANIM) = GROUP_STANDING;
-            Field<INT32>(stacks[i], st::FRAME) = 0;
-        }
-    }
-    Field<void *>(combat, cm::MAGIC_DEF) = oldDef;
-    Field<INT32>(combat, cm::MAGIC_ID) = oldId;
-    Field<INT32>(combat, cm::MAGIC_FRAME) = oldFrame;
-    WriteInt(magicType, oldType);
-    Redraw(combat, 1, 0, 0, 0, 1, 0);
+    PlayDefOnStacksNow(combat, def, stacks.data(), INT32(stacks.size()), Arg(2), OrDefault(Arg(3), DEFAULT_FRAME_DELAY),
+                       Arg(4) != 0, Arg(5) != 0, ErmString(Arg(6)));
     def->Dereference();
 }
 
@@ -828,5 +833,36 @@ void ResetAnimationQueues()
     hexQueue.clear();
     stackDefQueue.clear();
     stackAnimQueue.clear();
+}
+
+// Shared with MvExtras.cpp ---------------------------------------------------------------------------
+bool AnimationRunning()
+{
+    return animating;
+}
+
+void ShowError(const char *function, const char *what, const char *detail)
+{
+    Error(function, what, detail);
+}
+
+INT32 DefGroupFrames(const H3LoadedDef *def, INT32 group)
+{
+    return GroupFrames(def, group);
+}
+
+H3LoadedDef *LoadErmDef(const char *function, INT32 nameArg)
+{
+    return LoadDef(function, nameArg);
+}
+
+bool PlayDefOnStacks(H3CombatManager *combat, H3LoadedDef *def, H3CombatCreature *const *stacks, INT32 count,
+                     INT32 position, INT32 delay, const char *sound)
+{
+    if (!combat || !def || !stacks || count <= 0 || animating || !CanAnimate(combat) || !(hookBits & HOOK_MAGIC_TYPE))
+        return false;
+    PlayDefOnStacksNow(combat, def, stacks, count, position, OrDefault(delay, DEFAULT_FRAME_DELAY), false, false,
+                       sound);
+    return true;
 }
 } // namespace mvb

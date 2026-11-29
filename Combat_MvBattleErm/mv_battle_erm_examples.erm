@@ -5,10 +5,10 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 4, hooks 127, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
+;   Expected: version 9, hooks 16383, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
-!!IF:M^MV_BattleErm: version %y1, hooks %y2 (127 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (16383 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
 
 ; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
 ;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
@@ -89,3 +89,53 @@ ZVSE2
 *!FU(MVB_SiegeDamage):P3/1/0/?y1;
 *!FU(MVB_GetSiegeWall):P3/?y2/?y3;
 *!IF:M^Gate hp %y2, standing %y3^;
+
+; Example 14 (off): creature 150 teleports like a Devil, with an effect at both ends.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetTeleportType):P150/1;
+*!FU(MVB_SetTeleportFx):P150/^MyFxOut.def^/^MyFxIn.def^/^TELPTOUT.wav^/^TELPTIN.wav^/1;  [DEF names are examples]
+
+; Example 15 (off): bring stack 5 back to its starting number with the Resurrection spell's own effect.
+*?FU(MVB_Example_Resurrect);
+*!FU(MVB_Resurrect):P5/-1/0/0/0/?y1;
+*!IF:L^%y1 creatures came back^;
+
+; Example 16 (off): melee attacks of creature 150 are always lucky; report lucky and unlucky damage.
+;   MVB_OnLuckRoll: x1 attacker, x2 attacked stack, x3 = 1 luck, -1 bad luck, 0 none (set it to change it),
+;   x4 = 1: x5 is the damage change in % (default 100), x6 = 1 shot, x7 scope, x8 stack for x7 = 2.
+*?FU(MVB_OnLuckRoll)&x6=0;
+*!BMx1:T?y1;
+*!VRx3&y1=150:S1;
+*?FU(OnStackToStackDamage)&x9=0/x10=1;
+*!IF:L^Lucky hit: %x4 damage^;
+*?FU(OnStackToStackDamage)&x9=0/x10=-1;
+*!IF:L^Unlucky hit: %x4 damage^;
+
+; Example 16-1 (off): a lucky or unlucky breath, Hydra or area shot counts for every stack it hits
+;   (x7 = 1). x7 = 2 gives it only to the stack in x8 (the aimed one unless changed).
+*?FU(MVB_OnLuckRoll)&x3<>0;
+*!VRx7:S1;
+
+; Example 16-2 (off): no bad luck for creature 150, whatever the luck.
+*?FU(MVB_OnLuckRoll)&x3=-1;
+*!BMx1:T?y1;
+*!VRx3&y1=150:S0;
+
+; Example 16-3 (off): creature 150 deals 3 times the damage when lucky, 1/3 when unlucky (this roll only).
+*?FU(MVB_OnLuckRoll)&x3<>0;
+*!BMx1:T?y1;
+*!VRx4&y1=150:S1;
+*!VRx5&y1=150:S200;
+
+; Example 17 (off): a status bar hint from !?MR2 while a spell is aimed at a stack.
+*?MR2;
+*!MR:N?y1 S?y2;
+*!MM&y2=61:M^Forgetfulness aimed at stack %y1^;
+
+; Example 18 (off): creature 150 gets good morale after every action (once per round, as x6 shows),
+;   and nothing that ignores morale can get bad morale.
+*?FU(MVB_OnGoodMorale);
+*!BMx1:T?y1;
+*!VRx2&y1=150/x6=0:S1;
+*?FU(MVB_OnBadMorale);
+*!VRx2&x7=1:S0;
