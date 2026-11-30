@@ -229,7 +229,8 @@ void __stdcall OnSetTeleportFx(Era::TEvent *)
 // Every melee strike (0x441330, also retaliations and second strikes) and every shot (0x43F620) first rolls luck:
 // only when the side has a hero and luck > 0, RandomRange(1, 24) <= min(luck, 3). A lucky roll sets stack+0x70,
 // (24 and 3 are read from the game's code at each roll, so a mod that changed them - another divisor - is followed;
-// if the block itself was changed in another way, the game's code runs and MVB_OnLuckRoll is not called)
+// if the block itself was changed in another way, the game's code rolls and MVB_OnLuckRoll comes right after it,
+// at 0x4415DE / 0x43F6F6 where every way out of the block meets)
 // plays the sound, writes the log and shows the clover (0x441560..0x4415D3, 0x43F67E..0x43F6F1). All of this
 // happens before the attack animation; the damage (0x443C60, with ERA's OnStackToStackDamage at its end) comes
 // later. The plugin makes that whole block: the same roll, then MVB_OnLuckRoll may change it, then the effects.
@@ -244,6 +245,8 @@ constexpr UINT MELEE_LUCK = 0x44150F;     // "mov [esi+70h],edi; call 43FE60": e
 constexpr UINT MELEE_LUCK_END = 0x4415D8; // after the block: "mov ebx,[699420h]" (edi is 0 already)
 constexpr UINT SHOT_LUCK = 0x43F62D;      // "mov [esi+70h],ebx; call 43FE60": esi = shooter, [ebp+8] = target
 constexpr UINT SHOT_LUCK_END = 0x43F6F6;  // after the block (ebx is 0 already)
+constexpr UINT MELEE_LUCK_AFTER = 0x4415DE; // "mov edx,[esi+84h]": every way out of the melee block meets here
+constexpr UINT SHOT_LUCK_AFTER = 0x43F6F6;  // "mov edi,[ebp+8]; mov ecx,esi": the same for shots
 constexpr UINT HERO_SIDE = 0x43FE60;      // thiscall (stack) -> side whose hero decides (0x441512)
 constexpr UINT CALC_DAMAGE = 0x443C60;
 constexpr UINT LUCK_DOUBLE = 0x443D8D;    // "fild [ebp+8]": damage so far * multiplier [ebp-8] comes next
@@ -312,6 +315,8 @@ struct StrikeLuck
 };
 constexpr INT32 LUCK_PERCENT_MAX = 10000;
 StrikeLuck strike;
+// The plugin rolled this strike itself (RollLuck); the hook after the block only clears this.
+bool luckRolledByPlugin = false;
 
 // Bad luck, which the game never rolls (0x441532 "jle": luck <= 0 does nothing): same rule as luck with -luck,
 // halves the damage. Its effects are not in the game, so they can be set.
@@ -414,10 +419,10 @@ bool RollLuck(const LuckCode &code, H3CombatCreature *attacker, H3CombatCreature
     StrikeLuck rolled; // a new roll: the scope and the x4/x5 change start again from the defaults
     rolled.attacker = attacker;
     rolled.one = targetId;
-    INT32 args[12] = {id,     targetId, result, 0, 100, shot ? 1 : 0, 0, targetId, luck, chance, roll,
-                      divisor};
+    INT32 args[13] = {id,  targetId, result, 0, 100, shot ? 1 : 0, 0, targetId, luck, chance, roll,
+                      divisor, 0};
     INT32 results[16];
-    if (CallErmFunction("MVB_OnLuckRoll", args, 12, results))
+    if (CallErmFunction("MVB_OnLuckRoll", args, 13, results))
     {
         result = results[2] > 0 ? 1 : results[2] < 0 ? -1 : 0;
         rolled.custom = results[3] == 1;
@@ -432,7 +437,80 @@ bool RollLuck(const LuckCode &code, H3CombatCreature *attacker, H3CombatCreature
         ShowLuckEffects(combat, attacker);
     else if (result < 0)
         ShowBadLuckEffects(combat, attacker);
+    luckRolledByPlugin = true; // the block is skipped; the hook after it must not ask again
     return true;
+}
+
+// After the game's own roll (its block is not the known one): MVB_OnLuckRoll can still change the result.
+// The game's roll and chance are unknown here (x11 = 0); bad luck is rolled by the plugin with the numbers of the
+// block when it can still read them, else 24 and 3. Effects the game already showed cannot be taken back.
+void LuckAfterGame(const LuckCode &code, H3CombatCreature *attacker, H3CombatCreature *target, bool shot)
+{
+    if (luckRolledByPlugin)
+    {
+        luckRolledByPlugin = false;
+        return;
+    }
+    H3CombatManager *combat = H3CombatManager::Get();
+    if (!combat || !attacker)
+        return;
+    const bool known = CodeMatches(code.block, code.pattern);
+    const INT32 divisor = known ? Imm32(code.rollMax) : 24;
+    const INT32 rollMin = known ? Imm32(code.rollMin) : 1;
+    const auto cap = [&code, known](INT32 value) {
+        const INT32 compare = known ? Imm8(code.capCompare) : 3;
+        return value > compare ? (known ? Imm32(code.capValue) : 3) : value;
+    };
+    const INT32 side = THISCALL_1(INT32, HERO_SIDE, attacker);
+    const bool hasHero = side >= 0 && side <= 1 && Field<void *>(combat, cm::HERO + side * 4) != nullptr;
+    const INT32 luck = Field<INT32>(attacker, st::LUCK);
+    const INT32 id = StackId(attacker);
+    const INT32 targetId = target ? StackId(target) : -1;
+    const INT32 gameResult = Field<INT32>(attacker, st::LUCKY) > 0 ? 1 : 0;
+    INT32 result = gameResult;
+    INT32 chance = hasHero && luck > 0 ? cap(luck) : 0;
+    INT32 roll = 0;
+    if (!result && hasHero && luck < 0 && badLuckEnabled)
+    {
+        chance = cap(-luck);
+        roll = BattleRandom(rollMin, divisor, RandomParam(id, RANDOM_BAD_LUCK));
+        result = roll <= chance ? -1 : 0;
+    }
+    StrikeLuck rolled;
+    rolled.attacker = attacker;
+    rolled.one = targetId;
+    INT32 args[13] = {id,  targetId, result, 0, 100, shot ? 1 : 0, 0, targetId, luck, chance, roll,
+                      divisor, 1};
+    INT32 results[16];
+    if (CallErmFunction("MVB_OnLuckRoll", args, 13, results))
+    {
+        result = results[2] > 0 ? 1 : results[2] < 0 ? -1 : 0;
+        rolled.custom = results[3] == 1;
+        rolled.percent = Clamp(results[4], 0, LUCK_PERCENT_MAX);
+        rolled.scope = results[6] == 1 || results[6] == 2 ? results[6] : 0;
+        rolled.one = results[7];
+    }
+    rolled.result = result;
+    strike = rolled;
+    Field<INT32>(attacker, st::LUCKY) = result;
+    if (result > 0 && !gameResult)
+        ShowLuckEffects(combat, attacker);
+    else if (result < 0)
+        ShowBadLuckEffects(combat, attacker);
+}
+
+int __stdcall HookMeleeLuckAfter(LoHook *, HookContext *c)
+{
+    LuckAfterGame(MELEE_LUCK_CODE, reinterpret_cast<H3CombatCreature *>(c->esi),
+                  *reinterpret_cast<H3CombatCreature **>(c->ebp + 8), false);
+    return EXEC_DEFAULT;
+}
+
+int __stdcall HookShotLuckAfter(LoHook *, HookContext *c)
+{
+    LuckAfterGame(SHOT_LUCK_CODE, reinterpret_cast<H3CombatCreature *>(c->esi),
+                  *reinterpret_cast<H3CombatCreature **>(c->ebp + 8), true);
+    return EXEC_DEFAULT;
 }
 
 int __stdcall HookMeleeLuck(LoHook *, HookContext *c)
@@ -865,6 +943,7 @@ void ResetStacks()
         stackTeleport[i] = -1;
     damageFrames.clear();
     strike = StrikeLuck();
+    luckRolledByPlugin = false;
     hintCaptured = false;
     shownHint.clear();
 }
@@ -951,6 +1030,13 @@ void InstallExtraHooks(PatcherInstance *pi)
     {
         if (pi->WriteLoHook(MELEE_LUCK, HookMeleeLuck) && pi->WriteLoHook(SHOT_LUCK, HookShotLuck))
             hookBits |= HOOK_LUCK_ROLL;
+    }
+    // Right after both blocks, for when the game rolls itself (the block or the place above was changed by
+    // another mod): MVB_OnLuckRoll is still called then. Both or none.
+    if (CodeMatches(MELEE_LUCK_AFTER, "8B 96 84 00 00 00") && CodeMatches(SHOT_LUCK_AFTER, "8B 7D 08 8B CE 57"))
+    {
+        if (pi->WriteLoHook(MELEE_LUCK_AFTER, HookMeleeLuckAfter) && pi->WriteLoHook(SHOT_LUCK_AFTER, HookShotLuckAfter))
+            hookBits |= HOOK_LUCK_AFTER;
     }
     if (CodeMatches(GOOD_MORALE_CHECK, "8A 86 68 3D 01 00") && pi->WriteLoHook(GOOD_MORALE_CHECK, HookGoodMorale))
         hookBits |= HOOK_GOOD_MORALE;

@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 9;
+constexpr INT32 PLUGIN_VERSION = 10;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -162,6 +162,9 @@ void PlaySoundName(const char *wavName);
 // Calls the ERM function !?FU(name) if a script defines it. args[0..15] = x1..x16, results = x1..x16 after it.
 bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 *results);
 bool ErmFunctionExists(const char *name);
+INT32 ErmFunctionId(const char *name); // 0 = ERA knows no ERM function of that name (its script is not loaded)
+void ResetTriggerStats();              // MVB_TriggerInfo counts per battle
+void __stdcall OnTriggerInfo(Era::TEvent *);
 
 // Battle random numbers. ERA's ERA.RandomRangeWithFreeParam when there is one (network battles stay the same on
 // both computers and different rolls of one action differ by the number), else the game's 0x50C7C0.
@@ -194,7 +197,8 @@ enum HookBit : UINT
     HOOK_GOOD_MORALE = 1 << 11, // MVB_OnGoodMorale
     HOOK_BAD_MORALE = 1 << 12,  // MVB_OnBadMorale
     HOOK_RESURRECT_DELAY = 1 << 13, // MVB_Resurrect frame delay
-    HOOK_ALL = (1 << 14) - 1,
+    HOOK_LUCK_AFTER = 1 << 14,      // MVB_OnLuckRoll after the game's own roll when its code is not the known one
+    HOOK_ALL = (1 << 15) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)

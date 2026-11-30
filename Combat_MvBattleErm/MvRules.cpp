@@ -609,6 +609,7 @@ void __stdcall OnBattleStart(Era::TEvent *)
     ResetStacks();
     ResetAnimationQueues();
     NewBattleTurns();
+    ResetTriggerStats();
 }
 
 // Also fired when a battle is started again without OnBeforeBattleUniversal (the BattleReplay plugin).
@@ -659,6 +660,7 @@ void RegisterRules()
     Era::RegisterHandler(OnSiegeDamage, "MVB_SiegeDamage");
     Era::RegisterHandler(OnGetSiegeWall, "MVB_GetSiegeWall");
     Era::RegisterHandler(OnDebug, "MVB_Debug");
+    Era::RegisterHandler(OnTriggerInfo, "MVB_TriggerInfo");
     // ERA calls plugin handlers of an event before the ERM code of it, so per-battle settings made in
     // !?FU(OnBeforeBattleUniversal) by scripts survive this reset.
     Era::RegisterHandler(OnBattleStart, "OnBeforeBattleUniversal");

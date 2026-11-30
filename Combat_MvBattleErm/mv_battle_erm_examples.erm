@@ -5,10 +5,10 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 9, hooks 16383, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
+;   Expected: version 10, hooks 32767, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
-!!IF:M^MV_BattleErm: version %y1, hooks %y2 (16383 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (32767 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
 
 ; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
 ;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
@@ -126,6 +126,13 @@ ZVSE2
 *!BMx1:T?y1;
 *!VRx4&y1=150:S1;
 *!VRx5&y1=150:S200;
+
+; Example 16-4 (off): after every action, show whether MVB_OnLuckRoll is known and called.
+;   y1 = its ERM function number (0 = no script with !?FU(MVB_OnLuckRoll) is loaded: press F12 on the map),
+;   y2 = times the plugin came to it in this battle, y3 = times it was called.
+*?FU(OnAfterBattleAction);
+*!FU(MVB_TriggerInfo):P^MVB_OnLuckRoll^/?y1/?y2/?y3;
+*!IF:L^MVB_OnLuckRoll: number %y1, reached %y2, called %y3^;
 
 ; Example 17 (off): a status bar hint from !?MR2 while a spell is aimed at a stack.
 *?MR2;

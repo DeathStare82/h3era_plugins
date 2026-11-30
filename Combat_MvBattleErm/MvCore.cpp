@@ -1,6 +1,8 @@
 #include "MvCore.h"
 #include <cstring>
 #include <cstdlib>
+#include <map>
+#include <string>
 
 namespace mvb
 {
@@ -131,13 +133,36 @@ void PlaySoundName(const char *wavName)
         H3SoundManager::Get()->PlaySoundAsync(wavName);
 }
 
+namespace
+{
+// For MVB_TriggerInfo: how often in this battle the plugin came to a trigger and how often it really called it.
+struct TriggerStats
+{
+    INT32 reached = 0;
+    INT32 called = 0;
+};
+std::map<std::string, TriggerStats> triggerStats;
+} // namespace
+
+INT32 ErmFunctionId(const char *name)
+{
+    // ERA keeps the number of every named ERM function in a variable of the same name (i^name^), set when a
+    // script with that name is compiled. This works on old ERA versions too, which have no AllocErmFunc.
+    return Era::GetAssocVarIntValue && name ? Era::GetAssocVarIntValue(name) : 0;
+}
+
+void ResetTriggerStats()
+{
+    triggerStats.clear();
+}
+
 bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 *results)
 {
-    if (!Era::FireErmEvent || !Era::GetArgXVars || !Era::GetRetXVars || !Era::GetAssocVarIntValue)
+    TriggerStats &stats = triggerStats[name];
+    ++stats.reached;
+    if (!Era::FireErmEvent || !Era::GetArgXVars || !Era::GetRetXVars)
         return false;
-    // ERA keeps the number of every named ERM function in a variable of the same name (i^name^).
-    // This works on old ERA versions too, which have no AllocErmFunc for plugins.
-    const INT32 functionId = Era::GetAssocVarIntValue(name);
+    const INT32 functionId = ErmFunctionId(name);
     if (functionId <= 0)
         return false;
     Era::TXVars *argVars = Era::GetArgXVars();
@@ -153,6 +178,9 @@ bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 
     std::memset(arguments, 0, sizeof(savedArguments));
     for (INT32 i = 0; i < argCount && i < 16; ++i)
         arguments[i] = args[i];
+    // When nothing in the function changes x, ERA gives back the arguments (RetXVars = x at the end).
+    std::memcpy(returned, arguments, sizeof(savedReturned));
+    ++stats.called;
     Era::FireErmEvent(functionId);
     if (results)
         std::memcpy(results, returned, 16 * sizeof(INT32));
@@ -161,9 +189,31 @@ bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount, INT32 
     return true;
 }
 
+// !!FU(MVB_TriggerInfo):P^function name^/?(ERM function number, 0 = no such function loaded)/
+//                       ?(times the plugin came to it in this battle)/?(times it was called in this battle)
+void __stdcall OnTriggerInfo(Era::TEvent *)
+{
+    const char *name = ErmString(Era::x[1]);
+    Era::x[2] = name ? ErmFunctionId(name) : 0;
+    Era::x[3] = 0;
+    Era::x[4] = 0;
+    if (name)
+    {
+        const auto found = triggerStats.find(name);
+        if (found != triggerStats.end())
+        {
+            Era::x[3] = found->second.reached;
+            Era::x[4] = found->second.called;
+        }
+    }
+}
+
 bool ErmFunctionExists(const char *name)
 {
-    return Era::GetAssocVarIntValue && Era::GetAssocVarIntValue(name) > 0;
+    if (ErmFunctionId(name) > 0)
+        return true;
+    ++triggerStats[name].reached; // the plugin came to it, but there is nothing to call
+    return false;
 }
 
 INT32 RandomParam(INT32 stackId, INT32 purpose)
