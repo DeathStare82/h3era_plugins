@@ -159,3 +159,26 @@ jobs:
           name: mv_battle_erm
           path: package/mv_battle_erm/
           if-no-files-found: error
+      # 미사일 부드럽게 플러그인(Combat_SmoothMissiles): 맨 끝에 두고, 앞 단계가 실패해도 이 세 단계는 실행됨
+      - name: Build SmoothMissiles (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild Combat_SmoothMissiles\Combat_SmoothMissiles.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\smooth_missiles\ /v:minimal
+
+      - name: Package SmoothMissiles (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\smooth_missiles\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\smooth_missiles\Lang"
+          for %%f in ("%GITHUB_WORKSPACE%\out\smooth_missiles\*.era" "%GITHUB_WORKSPACE%\out\smooth_missiles\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\smooth_missiles\eraplugins\"
+          copy /y "Combat_SmoothMissiles\Lang\smooth_missiles.json" "%GITHUB_WORKSPACE%\package\smooth_missiles\Lang\"
+          copy /y "Combat_SmoothMissiles\README_KO.md" "%GITHUB_WORKSPACE%\package\smooth_missiles\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\smooth_missiles"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: smooth_missiles
+          path: package/smooth_missiles/
+          if-no-files-found: error
