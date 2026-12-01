@@ -6,34 +6,47 @@
 #include <cstring>
 #include <vector>
 
-// How the game flies a missile (homm3-decomp, src/army.cpp, army::animateMissile, matched 100% to retail):
+// How the game flies a missile (homm3-decomp, src/army.cpp and src/cmbtmgr.cpp, all four matched 100% to retail):
 //
-//   nframes = (distance + 20) / 40;   step = (target - start) / nframes;
-//   missileperiod = (int)(s_combatSpeedMod[combat speed] * 33.0f);
+//   nframes = (distance + half step) / step;
+//   period = (int)(s_combatSpeedMod[combat speed] * 33.0f);      // 100.0f for the catapult
 //   for (frame = 0; frame < nframes; frame++) {
-//       nextFrameTime = GameTime::get() + missileperiod;
-//       if (frame != 0) { saved.Draw(screen, x, y); x += stepX; y += stepY; }  // erase the previous position
-//       saved.Grab(screen, x, y);                                              // background of the new one
-//       m_missileIcon->Draw(0, missileFrame, 0, 0, w, h, screen, x, y, mirror, true);   // <- hooked call
+//       nextFrameTime = GameTime::get() + period;
+//       erase the previous position (from the saved background), move one step;
+//       saved.Grab(screen, x, y);                                  // background of the new position
+//       missile->Draw(0, spriteFrame, 0, 0, w, h, screen, x, y, mirror, true);   // <- hooked call
 //       g_windowManager->updateScreen(old rectangle + new rectangle, cut to the battlefield);
+//       (catapult: the background is put back right here instead of at the next step)
 //       GameTime::delayTil(nextFrameTime);
 //   }
 //
-// The missile always jumps about 40 pixels; only the wait between the jumps follows the combat speed. At the fast
-// speeds the wait is 0..13 ms, shorter than the monitor shows one picture, so the arrow is seen in a few places.
+//   army::animateMissile                 archers, ballistas            40 px, 33 ms * speed factor
+//   combatManager::shootMissile          castle arrow towers           40 px, 33 ms
+//   combatManager::shootAnimatedMissile  Magic Arrow, Ice Bolt,        31 px, 33 ms, sprite frames cycle
+//                                        Disrupting Ray, Enchanters
+//   combatManager::shootBallisticMissile catapult, Cyclops wall attacks  20 px, 100 ms, arc, sprite frames cycle
 //
-// The plugin hooks the sprite draw call of that loop. When the game is about to draw the missile at its next
-// position, its screen buffer holds the clean battlefield at the old and at the new position (the game has just
-// erased the old one and saved the background of the new one). The plugin shows the missile at in-between
-// positions taken from the clock, saving and restoring the background under each of them itself, and lets the game
-// draw its own position when that position is due. The game's save buffer, update rectangle and wait stay as they
-// were, so nothing is left behind on the battlefield. Optionally each step lasts at least as long as max_speed
-// allows, which keeps fast missiles on the screen long enough to be seen.
+// The missile always jumps a fixed distance; only the wait between the jumps follows the combat speed. At the fast
+// speeds the wait is 0..13 ms, shorter than the monitor shows one picture, so a missile is seen in a few places.
 //
-// Addresses (h3era.exe, the SoD 3.2 layout H3API uses). army.obj of homm3-decomp (GOG Complete 4.0) sits 0x2E0
-// higher: animateMissile 0x43F2C0 -> 0x43EFE0, rangeAttack 0x43F900 -> 0x43F620. The same shift turns the two
-// speed-table relocations of animateMissile (0x43F538, 0x43F675) into 0x43F258 and 0x43F395, the operands that
-// ERA_SystemOptionsExtension rewrites (0x43F255 + 3, 0x43F392 + 3).
+// The plugin hooks the sprite draw call of each loop. When the game is about to draw the missile at its next
+// position, its screen buffer holds the clean battlefield at the old and at the new position (the game has erased
+// the old one and saved the background of the new one). The plugin shows the missile at in-between positions taken
+// from the clock, saving and restoring the background under each of them itself, and lets the game draw its own
+// position when that position is due. In-between positions lie on the straight line between the game's two
+// positions, so they always fall inside the area the game updates next, and nothing is left behind. The game's
+// save buffer, update rectangle and wait stay as they were. Optionally each step lasts at least as long as
+// max_speed allows, which keeps fast missiles on the screen long enough to be seen.
+//
+// Addresses (h3era.exe, the SoD 3.2 layout H3API uses):
+//   army.obj of homm3-decomp (GOG Complete 4.0) sits 0x2E0 higher: animateMissile 0x43F2C0 -> 0x43EFE0,
+//   rangeAttack 0x43F900 -> 0x43F620 (the shot MvBattleErm hooks for luck).
+//   cmbtmgr.obj sits 0x420 higher: damageWall 0x465990 -> 0x465570, powEffect 0x468990 -> 0x468570,
+//   raiseSkeletons 0x469F20 -> 0x469B00, isQuickCombat 0x46A4A0 -> 0x46A080 (H3API and MvBattleErm addresses).
+//   cmbtmgr.obj functions: shootBallisticMissile 0x467A00 -> 0x4675E0, shootAnimatedMissile 0x467DB0 -> 0x467990,
+//   shootMissile 0x468220 -> 0x467E00.
+//   The same shifts turn the speed-table relocations of the four loops (0x43F675, 0x4684B6, 0x467FED, 0x467B7B)
+//   into exactly the operands ERA_SystemOptionsExtension rewrites: 0x43F392, 0x468093, 0x467BCA and 0x467758 (+3).
 
 namespace smooth_missiles
 {
@@ -41,25 +54,47 @@ namespace
 {
 constexpr LPCSTR LOG_SOURCE = "SmoothMissiles";
 
-constexpr UINT RANGE_ATTACK_CALL = 0x43F6FC; // army::rangeAttack: call army::animateMissile(target), thiscall
-constexpr UINT MISSILE_DRAW_CALL = 0x43F4AA; // army::animateMissile, flight loop: call CSprite::Draw
+enum Kind : INT32
+{
+    KIND_ARCHERS,
+    KIND_TOWERS,
+    KIND_SPELLS,
+    KIND_CATAPULT,
+    KIND_COUNT
+};
+
+struct Loop
+{
+    LPCSTR name;
+    LPCSTR key;        // smooth_missiles.<key> = 0 leaves this kind to the game
+    UINT function;     // ERA address of the game function
+    UINT size;
+    UINT periodTable;  // fld / fmul dword ptr [reg*4 + s_combatSpeedMod] of the wait
+    float periodMs;    // the game multiplies the speed factor by this
+};
+
+constexpr Loop LOOPS[KIND_COUNT] = {
+    {"archers", "archers", 0x43EFE0, 0x63B, 0x43F392, 33.0f},    // army::animateMissile
+    {"towers", "towers", 0x467E00, 0x48F, 0x468093, 33.0f},      // combatManager::shootMissile
+    {"spells", "spells", 0x467990, 0x46A, 0x467BCA, 33.0f},      // combatManager::shootAnimatedMissile
+    {"catapult", "catapult", 0x4675E0, 0x3AF, 0x467758, 100.0f}, // combatManager::shootBallisticMissile
+};
+
+constexpr UINT ARCHER_SHOT_CALL = 0x43F6FC;  // army::rangeAttack: call army::animateMissile(target), thiscall
+constexpr UINT ARCHER_DRAW_CALL = 0x43F4AA;  // army::animateMissile, flight loop: call CSprite::Draw
 constexpr UINT SPRITE_DRAW = 0x47B610;       // CSprite::Draw(seq, frame, sx, sy, sw, sh, dst, dx, dy, dw, dh, dpitch,
                                              //               hflip, tblit), thiscall
 constexpr UINT UPDATE_SCREEN = 0x603190;     // heroWindowManager::updateScreen(x, y, w, h), thiscall, screen pixels
 constexpr UINT DELAY_MS = 0x4F8A50;          // GameTime::delay(ms), fastcall: waits, handles messages and sound
 constexpr UINT BATTLE_RECT = 0x694F68;       // combatManager::s_combatAreaLimits {0, 0, 799, 555}, inclusive
-
-// missileperiod = (int)(s_combatSpeedMod[g_config.m_combatSpeed] * 33.0f), read the way the game reads it:
-constexpr UINT PERIOD_SPEED_OPERAND = 0x43F387; // mov eax, [g_config.m_combatSpeed]  (A1 imm32 at 0x43F386)
-constexpr UINT PERIOD_TABLE_LOAD = 0x43F392;    // fld dword ptr [eax*4 + table]       (D9 04 85 imm32)
-constexpr UINT PERIOD_FACTOR_MUL = 0x43F399;    // fmul dword ptr [33.0f]              (D8 0D imm32)
-constexpr UINT COMBAT_SPEED = 0x69883C;         // g_config.m_combatSpeed (MvBattleErm uses the same address)
+constexpr UINT COMBAT_SPEED = 0x69883C;      // g_config.m_combatSpeed
 
 constexpr INT32 MAX_SPRITE_SIDE = 1024;
 
 struct Settings
 {
     BOOL enabled = TRUE;
+    BOOL kinds[KIND_COUNT] = {TRUE, TRUE, TRUE, TRUE};
     INT32 maxSpeed = 2000; // pixels per second; 0 = the game's own speed
     INT32 minFrameMs = 4;  // shortest time between two pictures; 0 = as often as possible
 
@@ -85,21 +120,22 @@ struct DrawCall
     PUINT8 dst;
     INT32 dw, dh, pitch, hflip, tblit;
 
-    bool SameAs(const DrawCall &o) const
+    // The same picture source and destination; the sprite frame may change (animated missiles, catapult).
+    bool SameMissile(const DrawCall &o) const
     {
-        return sprite == o.sprite && seq == o.seq && frame == o.frame && sx == o.sx && sy == o.sy && sw == o.sw &&
-               sh == o.sh && dst == o.dst && dw == o.dw && dh == o.dh && pitch == o.pitch && hflip == o.hflip &&
-               tblit == o.tblit;
+        return sprite == o.sprite && seq == o.seq && sx == o.sx && sy == o.sy && sw == o.sw && sh == o.sh &&
+               dst == o.dst && dw == o.dw && dh == o.dh && pitch == o.pitch && hflip == o.hflip && tblit == o.tblit;
     }
 };
 
 struct Flight
 {
-    bool active = false; // army::animateMissile is running
+    bool active = false; // one of the four game functions is running
+    Kind kind = KIND_ARCHERS;
     bool smooth = false; // the drawing of this flight passed the checks
     INT32 keys = 0;      // positions the game has drawn
     INT32 inBetween = 0; // pictures the plugin has shown
-    DrawCall call = {};
+    DrawCall call = {};  // the game's last draw call (its sprite frame is used for the next in-between pictures)
     _ptr_ draw = 0;
     INT32 keyX = 0, keyY = 0; // the game's last position (top left corner of the sprite, drawing coordinates)
     double firstKeyTime = 0.0;
@@ -114,20 +150,11 @@ struct Flight
     Box savedBox;           // that area, drawing coordinates
 };
 
-struct PeriodCode
-{
-    bool known = false;
-    UINT speedAddress = 0;
-    bool factorIsDouble = false;
-    UINT factorAddress = 0;
-};
-
 Settings settings;
 Flight flight;
-PeriodCode periodCode;
 std::vector<UINT8> saveBuffer;
 UINT loggedOnce = 0;
-INT32 loggedFlights = 0;
+INT32 loggedFlights[KIND_COUNT] = {};
 
 void Log(LPCSTR operation, LPCSTR text)
 {
@@ -160,6 +187,14 @@ void Settings::Load()
     value = EraJS::readInt("smooth_missiles.min_frame_ms", found);
     if (found)
         minFrameMs = Limit(value, 0, 100);
+    for (INT32 kind = 0; kind < KIND_COUNT; ++kind)
+    {
+        char key[64];
+        std::snprintf(key, sizeof(key), "smooth_missiles.%s", LOOPS[kind].key);
+        value = EraJS::readInt(key, found);
+        if (found)
+            kinds[kind] = value != 0;
+    }
 }
 
 double NowMs()
@@ -221,68 +256,47 @@ Box Union(const Box &a, const Box &b)
 }
 
 // ------------------------------------------------------------------------------------------------
-// The game's missile period
+// The game code
 // ------------------------------------------------------------------------------------------------
 
-bool PeriodCodeMatches()
+// fld dword ptr [reg*4 + disp32] (D9 04 sib) or fmul dword ptr [reg*4 + disp32] (D8 0C sib): the speed table read
+// whose operand ERA_SystemOptionsExtension replaces. Finding it where expected also confirms the function address.
+bool PeriodTableReadMatches(Kind kind)
 {
-    const UINT8 *fld = reinterpret_cast<const UINT8 *>(PERIOD_TABLE_LOAD);
-    if (fld[0] != 0xD9 || fld[1] != 0x04 || (fld[2] & 0xC7) != 0x85)
-        return false;
-    const UINT8 index = (fld[2] >> 3) & 7;
-    // The speed is loaded right before: A1 imm32 (eax) or 8B /r with a 32-bit address (other registers).
-    const UINT8 *load = reinterpret_cast<const UINT8 *>(PERIOD_SPEED_OPERAND);
-    const bool loadMatches = (index == 0 && load[-1] == 0xA1) || (load[-2] == 0x8B && load[-1] == (0x05 | index << 3));
-    if (!loadMatches)
-        return false;
-    const UINT8 *mul = reinterpret_cast<const UINT8 *>(PERIOD_FACTOR_MUL);
-    return (mul[0] == 0xD8 || mul[0] == 0xDC) && mul[1] == 0x0D;
+    const UINT8 *code = reinterpret_cast<const UINT8 *>(LOOPS[kind].periodTable);
+    const bool opcode = (code[0] == 0xD9 && code[1] == 0x04) || (code[0] == 0xD8 && code[1] == 0x0C);
+    return opcode && (code[2] & 0xC7) == 0x85;
 }
 
-// True when [address, address + size) lies inside the game executable's image.
-bool InGameImage(UINT address, UINT size)
+// The wait the game puts after each position of this kind, in ms; -1 when its code is not the known one.
+INT32 NativePeriod(Kind kind)
 {
-    const UINT base = static_cast<UINT>(reinterpret_cast<UINT_PTR>(GetModuleHandleA(nullptr)));
-    const IMAGE_DOS_HEADER *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
-    if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE)
-        return false;
-    const IMAGE_NT_HEADERS *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE)
-        return false;
-    return address >= base && address + size <= base + nt->OptionalHeader.SizeOfImage;
-}
-
-void ResolvePeriodCode()
-{
-    if (!PeriodCodeMatches())
-        return;
-    const UINT speedAddress = DwordAt(PERIOD_SPEED_OPERAND);
-    const bool factorIsDouble = ByteAt(PERIOD_FACTOR_MUL) == 0xDC;
-    const UINT factorAddress = DwordAt(PERIOD_FACTOR_MUL + 2);
-    if (speedAddress != COMBAT_SPEED || !InGameImage(factorAddress, factorIsDouble ? 8 : 4))
-        return;
-    periodCode.speedAddress = speedAddress;
-    periodCode.factorIsDouble = factorIsDouble;
-    periodCode.factorAddress = factorAddress;
-    periodCode.known = true;
-}
-
-// The wait the game puts after each missile position, in ms; -1 when its code is not the known one.
-// The speed table is read through the instruction every time: ERA_SystemOptionsExtension replaces it.
-INT32 NativePeriod()
-{
-    if (!periodCode.known || !PeriodCodeMatches())
+    if (!PeriodTableReadMatches(kind))
         return -1;
-    const INT32 speed = *reinterpret_cast<const INT32 *>(periodCode.speedAddress);
-    const float *table = *reinterpret_cast<float *const *>(PERIOD_TABLE_LOAD + 3);
+    const INT32 speed = IntAt(COMBAT_SPEED);
+    const float *table = *reinterpret_cast<float *const *>(LOOPS[kind].periodTable + 3);
     if (speed < 0 || speed > 63 || !table)
         return -1;
-    const double factor = periodCode.factorIsDouble ? *reinterpret_cast<const double *>(periodCode.factorAddress)
-                                                    : double(*reinterpret_cast<const float *>(periodCode.factorAddress));
-    const double period = double(table[speed]) * factor;
-    if (!(period >= 0.0 && period < 10000.0))
+    const float period = table[speed] * LOOPS[kind].periodMs;
+    if (!(period >= 0.0f && period < 10000.0f))
         return -1;
     return INT32(period);
+}
+
+// The one call of CSprite::Draw inside a function, 0 when there is not exactly one.
+UINT FindSpriteDrawCall(const Loop &loop)
+{
+    UINT found = 0;
+    INT32 count = 0;
+    for (UINT address = loop.function; address + 5 <= loop.function + loop.size; ++address)
+    {
+        if (ByteAt(address) == 0xE8 && address + 5 + IntAt(address + 1) == SPRITE_DRAW)
+        {
+            found = address;
+            ++count;
+        }
+    }
+    return count == 1 ? found : 0;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -410,9 +424,9 @@ bool StartFlight(INT32 x, INT32 y)
     const DrawCall &c = flight.call;
     if (flight.draw != SPRITE_DRAW)
     {
-        std::snprintf(text, sizeof(text), "another hook sits on the missile draw call (0x%X): flights are left as they are",
-                      UINT(flight.draw));
-        LogOnce(1, text);
+        std::snprintf(text, sizeof(text), "another hook sits on the %s draw call (0x%X): left as it is",
+                      LOOPS[flight.kind].name, UINT(flight.draw));
+        LogOnce(1u << (8 + flight.kind), text);
         return false;
     }
     H3WindowManager *windows = H3WindowManager::Get();
@@ -467,14 +481,16 @@ bool StartFlight(INT32 x, INT32 y)
     battlefield = Intersect(battlefield, screenBox);
     if (battlefield.Empty())
         return false;
-    // The missile starts at the shooter, so its centre is on the battlefield if the coordinates are understood.
+    // Every missile starts on the battlefield (shooter, tower, hero, catapult), so its centre is there if the
+    // coordinates are understood.
     const INT32 centerX = x + offX + c.sw / 2;
     const INT32 centerY = y + offY + c.sh / 2;
     if (centerX < battlefield.l - c.sw || centerX > battlefield.r + c.sw || centerY < battlefield.t - c.sh ||
         centerY > battlefield.b + c.sh)
     {
-        std::snprintf(text, sizeof(text), "missile start %d,%d is not on the battlefield %d,%d - %d,%d", centerX,
-                      centerY, battlefield.l, battlefield.t, battlefield.r, battlefield.b);
+        std::snprintf(text, sizeof(text), "%s missile start %d,%d is not on the battlefield %d,%d - %d,%d",
+                      LOOPS[flight.kind].name, centerX, centerY, battlefield.l, battlefield.t, battlefield.r,
+                      battlefield.b);
         LogOnce(16, text);
         return false;
     }
@@ -489,45 +505,21 @@ bool StartFlight(INT32 x, INT32 y)
     return true;
 }
 
-// ------------------------------------------------------------------------------------------------
-// Hooks
-// ------------------------------------------------------------------------------------------------
-
-// army::rangeAttack -> army::animateMissile: one missile flight.
-void __stdcall RangeAttackHook(HiHook *hook, void *shooter, void *target)
-{
-    flight = Flight();
-    flight.active = true;
-    THISCALL_2(void, hook->GetDefaultFunc(), shooter, target);
-    if (flight.smooth && loggedFlights < 3)
-    {
-        ++loggedFlights;
-        char text[192];
-        std::snprintf(text, sizeof(text), "%d game positions, %d in-between pictures, %.1f ms per step, period %d ms",
-                      flight.keys, flight.inBetween, flight.stepMs, NativePeriod());
-        Log("Flight", text);
-    }
-    flight = Flight();
-}
-
 // The game draws the missile at its next position (x, y).
-INT32 __stdcall MissileDrawHook(HiHook *hook, void *sprite, INT32 seq, INT32 frame, INT32 sx, INT32 sy, INT32 sw,
-                                INT32 sh, PUINT8 dst, INT32 x, INT32 y, INT32 dw, INT32 dh, INT32 pitch, INT32 hflip,
-                                INT32 tblit)
+INT32 OnDraw(Kind kind, HiHook *hook, const DrawCall &call, INT32 x, INT32 y)
 {
-    const DrawCall call = {sprite, seq, frame, sx, sy, sw, sh, dst, dw, dh, pitch, hflip, tblit};
-    if (!flight.active)
-        return THISCALL_15(INT32, hook->GetDefaultFunc(), sprite, seq, frame, sx, sy, sw, sh, dst, x, y, dw, dh, pitch,
-                           hflip, tblit);
+    if (!flight.active || flight.kind != kind)
+        return THISCALL_15(INT32, hook->GetDefaultFunc(), call.sprite, call.seq, call.frame, call.sx, call.sy, call.sw,
+                           call.sh, call.dst, x, y, call.dw, call.dh, call.pitch, call.hflip, call.tblit);
 
     const double entry = NowMs();
     if (flight.keys == 0)
     {
-        // First position: at the shooter. The game shows it and waits its own period.
+        // First position, at the shooter. The game shows it and waits its own period.
         flight.keys = 1;
         flight.call = call;
         flight.draw = hook->GetDefaultFunc();
-        flight.smooth = settings.enabled && StartFlight(x, y);
+        flight.smooth = StartFlight(x, y);
         flight.keyX = x;
         flight.keyY = y;
         flight.firstKeyTime = entry;
@@ -539,7 +531,7 @@ INT32 __stdcall MissileDrawHook(HiHook *hook, void *sprite, INT32 seq, INT32 fra
     }
 
     ++flight.keys;
-    if (flight.smooth && !flight.call.SameAs(call))
+    if (flight.smooth && !flight.call.SameMissile(call))
     {
         LogOnce(32, "the missile drawing changed during a flight: the rest of it is left to the game");
         flight.smooth = false;
@@ -557,7 +549,7 @@ INT32 __stdcall MissileDrawHook(HiHook *hook, void *sprite, INT32 seq, INT32 fra
         // The time since the first position is the game's own period (plus drawing). The calculated period bounds it
         // in case something else held the game up once.
         double period = entry - flight.firstKeyTime;
-        const INT32 native = NativePeriod();
+        const INT32 native = NativePeriod(kind);
         if (native >= 0)
             period = (std::min)(period, double(native) + 1.0);
         double limited = 0.0;
@@ -571,17 +563,149 @@ INT32 __stdcall MissileDrawHook(HiHook *hook, void *sprite, INT32 seq, INT32 fra
         segmentStart = entry;
     }
 
+    // In-between pictures use the sprite frame the game showed at its last position.
     if (flight.stepMs > 0.0)
         AnimateTo(x, y, segmentStart);
     RestoreInBetween();
     const INT32 result = CallDraw(call, x, y);
     // The game puts this position on the screen right after the call, over the area of both of its positions,
     // which also covers every in-between picture of this step.
+    flight.call = call;
     flight.shown = ToScreen(DrawableBox(x, y));
     flight.keyX = x;
     flight.keyY = y;
     flight.lastKeyTime = NowMs();
     return result;
+}
+
+template <Kind K>
+INT32 __stdcall DrawHook(HiHook *hook, void *sprite, INT32 seq, INT32 frame, INT32 sx, INT32 sy, INT32 sw, INT32 sh,
+                         PUINT8 dst, INT32 x, INT32 y, INT32 dw, INT32 dh, INT32 pitch, INT32 hflip, INT32 tblit)
+{
+    const DrawCall call = {sprite, seq, frame, sx, sy, sw, sh, dst, dw, dh, pitch, hflip, tblit};
+    return OnDraw(K, hook, call, x, y);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Flights
+// ------------------------------------------------------------------------------------------------
+
+// Starts a flight; returns the state of the flight around it (the Enchanters' magic arrow flies inside an archer
+// shot) to be put back when this one ends.
+Flight BeginFlight(Kind kind)
+{
+    const Flight outer = flight;
+    flight = Flight();
+    flight.active = true;
+    flight.kind = kind;
+    return outer;
+}
+
+void EndFlight(const Flight &outer)
+{
+    if (flight.smooth && loggedFlights[flight.kind] < 2)
+    {
+        ++loggedFlights[flight.kind];
+        char text[192];
+        std::snprintf(text, sizeof(text), "%s: %d game positions, %d in-between pictures, %.1f ms per step, period %d ms",
+                      LOOPS[flight.kind].name, flight.keys, flight.inBetween, flight.stepMs,
+                      NativePeriod(flight.kind));
+        Log("Flight", text);
+    }
+    flight = outer;
+}
+
+// army::rangeAttack -> army::animateMissile(target)
+void __stdcall ArcherShotHook(HiHook *hook, void *shooter, void *target)
+{
+    const Flight outer = BeginFlight(KIND_ARCHERS);
+    THISCALL_2(void, hook->GetDefaultFunc(), shooter, target);
+    EndFlight(outer);
+}
+
+// combatManager::shootMissile(startX, startY, destX, destY, angles, missile)
+void __stdcall TowerShotHook(HiHook *hook, void *combat, INT32 startX, INT32 startY, INT32 destX, INT32 destY,
+                             const float *angles, void *missile)
+{
+    const Flight outer = BeginFlight(KIND_TOWERS);
+    THISCALL_7(void, hook->GetDefaultFunc(), combat, startX, startY, destX, destY, angles, missile);
+    EndFlight(outer);
+}
+
+// combatManager::shootAnimatedMissile(startX, startY, destX, destY, nsprites, angles, fileNames)
+void __stdcall SpellShotHook(HiHook *hook, void *combat, INT32 startX, INT32 startY, INT32 destX, INT32 destY,
+                             INT32 sprites, const float *angles, const char *const *fileNames)
+{
+    const Flight outer = BeginFlight(KIND_SPELLS);
+    THISCALL_8(void, hook->GetDefaultFunc(), combat, startX, startY, destX, destY, sprites, angles, fileNames);
+    EndFlight(outer);
+}
+
+// combatManager::shootBallisticMissile(startX, startY, destX, destY, missile)
+void __stdcall CatapultShotHook(HiHook *hook, void *combat, INT32 startX, INT32 startY, INT32 destX, INT32 destY,
+                                void *missile)
+{
+    const Flight outer = BeginFlight(KIND_CATAPULT);
+    THISCALL_6(void, hook->GetDefaultFunc(), combat, startX, startY, destX, destY, missile);
+    EndFlight(outer);
+}
+
+void *const FLIGHT_HOOKS[KIND_COUNT] = {
+    reinterpret_cast<void *>(ArcherShotHook),
+    reinterpret_cast<void *>(TowerShotHook),
+    reinterpret_cast<void *>(SpellShotHook),
+    reinterpret_cast<void *>(CatapultShotHook),
+};
+
+void *const DRAW_HOOKS[KIND_COUNT] = {
+    reinterpret_cast<void *>(&DrawHook<KIND_ARCHERS>),
+    reinterpret_cast<void *>(&DrawHook<KIND_TOWERS>),
+    reinterpret_cast<void *>(&DrawHook<KIND_SPELLS>),
+    reinterpret_cast<void *>(&DrawHook<KIND_CATAPULT>),
+};
+
+// Hooks one kind; returns a line for the log.
+void InstallKind(PatcherInstance *patcher, Kind kind, char *text, size_t size)
+{
+    const Loop &loop = LOOPS[kind];
+    if (!settings.kinds[kind])
+    {
+        std::snprintf(text, size, "%s off", loop.name);
+        return;
+    }
+    if (!PeriodTableReadMatches(kind))
+    {
+        std::snprintf(text, size, "%s: code at 0x%X is not the known one, left as it is", loop.name, loop.periodTable);
+        return;
+    }
+
+    UINT drawCall = 0;
+    UINT flightHook = 0;
+    INT32 flightType = SPLICE_;
+    if (kind == KIND_ARCHERS)
+    {
+        // Known call sites; another plugin (Combat_SwitchingCreatureAction) hooks the shot call too.
+        if (ByteAt(ARCHER_DRAW_CALL) == 0xE8 && ByteAt(ARCHER_SHOT_CALL) == 0xE8)
+            drawCall = ARCHER_DRAW_CALL;
+        flightHook = ARCHER_SHOT_CALL;
+        flightType = CALL_;
+    }
+    else
+    {
+        drawCall = FindSpriteDrawCall(loop);
+        flightHook = loop.function;
+    }
+    if (!drawCall)
+    {
+        std::snprintf(text, size, "%s: sprite draw call not found in 0x%X..0x%X, left as it is", loop.name,
+                      loop.function, loop.function + loop.size);
+        return;
+    }
+
+    patcher->WriteHiHook(flightHook, flightType, EXTENDED_, THISCALL_, FLIGHT_HOOKS[kind]);
+    patcher->WriteHiHook(drawCall, CALL_, EXTENDED_, THISCALL_, DRAW_HOOKS[kind]);
+    std::snprintf(text, size, "%s: draw call 0x%X (to 0x%X), period %d ms", loop.name, drawCall,
+                  drawCall + 5 + IntAt(drawCall + 1), NativePeriod(kind));
 }
 } // namespace
 
@@ -593,29 +717,18 @@ void Install(PatcherInstance *patcher)
     installed = true;
 
     settings.Load();
-    char text[256];
     if (!settings.enabled)
     {
         Log("Init", "disabled (smooth_missiles.enabled = 0)");
         return;
     }
-    if (ByteAt(MISSILE_DRAW_CALL) != 0xE8 || ByteAt(RANGE_ATTACK_CALL) != 0xE8)
-    {
-        std::snprintf(text, sizeof(text), "the missile code is not the known one (0x%X: %02X, 0x%X: %02X); nothing hooked",
-                      MISSILE_DRAW_CALL, ByteAt(MISSILE_DRAW_CALL), RANGE_ATTACK_CALL, ByteAt(RANGE_ATTACK_CALL));
-        Log("Init", text);
-        return;
-    }
-    const UINT drawTarget = MISSILE_DRAW_CALL + 5 + IntAt(MISSILE_DRAW_CALL + 1);
-    ResolvePeriodCode();
-
-    patcher->WriteHiHook(RANGE_ATTACK_CALL, CALL_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(RangeAttackHook));
-    patcher->WriteHiHook(MISSILE_DRAW_CALL, CALL_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(MissileDrawHook));
-
-    std::snprintf(text, sizeof(text),
-                  "hooked; draw call goes to 0x%X (game 0x%X); max_speed %d px/s, min_frame_ms %d; missile period code %s",
-                  drawTarget, SPRITE_DRAW, settings.maxSpeed, settings.minFrameMs,
-                  periodCode.known ? "found" : "not found (measured instead)");
+    char text[256];
+    std::snprintf(text, sizeof(text), "max_speed %d px/s, min_frame_ms %d", settings.maxSpeed, settings.minFrameMs);
     Log("Init", text);
+    for (INT32 kind = 0; kind < KIND_COUNT; ++kind)
+    {
+        InstallKind(patcher, Kind(kind), text, sizeof(text));
+        Log("Init", text);
+    }
 }
 } // namespace smooth_missiles

@@ -432,6 +432,92 @@ void __stdcall OnStackDefPlay(Era::TEvent *)
 // Missiles
 // ------------------------------------------------------------------------------------------------
 
+// Smooth flight settings, shared with the Combat_SmoothMissiles plugin (Lang/smooth_missiles.json). Without that
+// file the flight is smooth and keeps the speed asked for.
+struct SmoothSettings
+{
+    bool enabled = true;  // smooth_missiles.enabled and smooth_missiles.mvb
+    INT32 maxSpeed = 0;   // smooth_missiles.max_speed: pixels per second, 0 = no limit
+    INT32 minFrameMs = 4; // smooth_missiles.min_frame_ms: shortest time between two pictures
+};
+
+const SmoothSettings &Smooth()
+{
+    static SmoothSettings settings;
+    static bool loaded = false;
+    if (!loaded)
+    {
+        loaded = true;
+        bool found = false;
+        INT32 value = EraJS::readInt("smooth_missiles.enabled", found);
+        if (found && value == 0)
+            settings.enabled = false;
+        value = EraJS::readInt("smooth_missiles.mvb", found);
+        if (found && value == 0)
+            settings.enabled = false;
+        value = EraJS::readInt("smooth_missiles.max_speed", found);
+        if (found)
+            settings.maxSpeed = (std::max)(0, (std::min)(value, 100000));
+        value = EraJS::readInt("smooth_missiles.min_frame_ms", found);
+        if (found)
+            settings.minFrameMs = (std::max)(0, (std::min)(value, 100));
+    }
+    return settings;
+}
+
+// The combat speed factor of the game's missiles: the speed table army::animateMissile reads at 0x43F392
+// (fld dword ptr [eax*4 + table]). ERA_SystemOptionsExtension points that operand at its ten-speed table, the same
+// one 0x493FC0 uses. Falls back to the original three speeds.
+double SpeedFactor()
+{
+    constexpr UINT MISSILE_SPEED_TABLE_READ = 0x43F392;
+    const UINT8 *code = reinterpret_cast<const UINT8 *>(MISSILE_SPEED_TABLE_READ);
+    const INT32 speed = IntAt(adr::COMBAT_SPEED);
+    const bool known = ((code[0] == 0xD9 && code[1] == 0x04) || (code[0] == 0xD8 && code[1] == 0x0C)) &&
+                       (code[2] & 0xC7) == 0x85;
+    if (known && speed >= 0 && speed < 64)
+    {
+        const float *table = *reinterpret_cast<float *const *>(MISSILE_SPEED_TABLE_READ + 3);
+        if (table && table[speed] >= 0.0f && table[speed] < 100.0f)
+            return table[speed];
+    }
+    return reinterpret_cast<const float *>(adr::COMBAT_SPEED_FACTOR)[speed >= 0 && speed <= 2 ? speed : 0];
+}
+
+double NowMs()
+{
+    static double msPerTick = 0.0;
+    if (msPerTick == 0.0)
+    {
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        msPerTick = 1000.0 / double(frequency.QuadPart);
+    }
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    return double(counter.QuadPart) * msPerTick;
+}
+
+// Waits the way the game does (messages and sound keep going), the last 2 ms on the clock.
+void WaitUntil(double time)
+{
+    for (;;)
+    {
+        const double left = time - NowMs();
+        if (left <= 0.0)
+            return;
+        if (left >= 2.0)
+            FASTCALL_1(void, fn::DELAY_MS, INT32(left) - 1);
+        else
+            Sleep(0);
+    }
+}
+
+INT32 RoundToInt(double value)
+{
+    return INT32(std::floor(value + 0.5));
+}
+
 // Frame for an angle (degrees, +90 = straight up, -90 = straight down), as 0x469540 picks a missile frame:
 // the first frame whose angle is closer than the next one. Angles come from cranim.txt of a creature type,
 // or are spread evenly from +90 (first frame) to -90 (last frame).
@@ -487,14 +573,43 @@ void FlyMissile(const char *function, H3CombatManager *combat, INT32 nameArg, IN
     const INT32 height = def->heightDEF;
 
     PlaySoundName(ErmString(soundArg));
-    for (INT32 step = 0; step <= steps; ++step)
+    // One step of the plain loop below lasts delay ms times the combat speed factor (0x493FC0 scales it).
+    const SmoothSettings &smooth = Smooth();
+    double stepMs = double(delay) * SpeedFactor();
+    if (smooth.maxSpeed > 0)
+        stepMs = (std::max)(stepMs, distance / steps * 1000.0 / smooth.maxSpeed);
+    if (smooth.enabled && stepMs > double(smooth.minFrameMs) && stepMs > 1.0)
     {
-        const INT32 x = fromX + dx * step / steps;
-        const INT32 y = fromY + dy * step / steps;
-        const INT32 frame = mode == 0 ? angleFrame : step % frames;
-        Redraw(combat, 0, 0, 0, delay, 1, 1);
-        DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
-        ShowBattlefield(combat);
+        // Smooth flight: positions and animation frames taken from the clock, a picture as often as the battlefield
+        // can be redrawn (at most one per min_frame_ms). Same path, same animation speed, same total time.
+        const double total = stepMs * steps;
+        const double start = NowMs();
+        for (;;)
+        {
+            const double frameStart = NowMs();
+            const double part = (std::min)((frameStart - start) / total, 1.0);
+            const INT32 x = fromX + RoundToInt(dx * part);
+            const INT32 y = fromY + RoundToInt(dy * part);
+            const INT32 frame = mode == 0 ? angleFrame : (std::min)(INT32(part * steps), steps) % frames;
+            Redraw(combat, 0, 0, 0, 0, 1, 0);
+            DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
+            ShowBattlefield(combat);
+            if (part >= 1.0)
+                break;
+            WaitUntil(frameStart + double(smooth.minFrameMs));
+        }
+    }
+    else
+    {
+        for (INT32 step = 0; step <= steps; ++step)
+        {
+            const INT32 x = fromX + dx * step / steps;
+            const INT32 y = fromY + dy * step / steps;
+            const INT32 frame = mode == 0 ? angleFrame : step % frames;
+            Redraw(combat, 0, 0, 0, delay, 1, 1);
+            DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
+            ShowBattlefield(combat);
+        }
     }
     Redraw(combat, 1, 0, 0, 0, 1, 0);
     def->Dereference();

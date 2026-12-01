@@ -2,6 +2,11 @@
   "smooth_missiles": {
     "enabled": 1,
     "max_speed": 2000,
-    "min_frame_ms": 4
+    "min_frame_ms": 4,
+    "archers": 1,
+    "towers": 1,
+    "spells": 1,
+    "catapult": 1,
+    "mvb": 1
   }
 }
