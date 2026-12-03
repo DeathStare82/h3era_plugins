@@ -182,3 +182,28 @@ jobs:
           name: smooth_missiles
           path: package/smooth_missiles/
           if-no-files-found: error
+      # 히어로즈2 방식 마법 연출 플러그인(Combat_H2SpellEffects): 맨 끝에 두고, 앞 단계가 실패해도 이 세 단계는 실행됨
+      - name: Build H2SpellEffects (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild Combat_H2SpellEffects\Combat_H2SpellEffects.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\h2_spell_effects\ /v:minimal
+
+      - name: Package H2SpellEffects (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\h2_spell_effects\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\h2_spell_effects\Lang"
+          mkdir "%GITHUB_WORKSPACE%\package\h2_spell_effects\Data"
+          for %%f in ("%GITHUB_WORKSPACE%\out\h2_spell_effects\*.era" "%GITHUB_WORKSPACE%\out\h2_spell_effects\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\h2_spell_effects\eraplugins\"
+          copy /y "Combat_H2SpellEffects\Lang\h2_spell_effects.json" "%GITHUB_WORKSPACE%\package\h2_spell_effects\Lang\"
+          copy /y "Combat_H2SpellEffects\README_KO.md" "%GITHUB_WORKSPACE%\package\h2_spell_effects\"
+          if exist "Combat_H2SpellEffects\Data\*.def" copy /y "Combat_H2SpellEffects\Data\*.def" "%GITHUB_WORKSPACE%\package\h2_spell_effects\Data\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\h2_spell_effects"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: h2_spell_effects
+          path: package/h2_spell_effects/
+          if-no-files-found: error
