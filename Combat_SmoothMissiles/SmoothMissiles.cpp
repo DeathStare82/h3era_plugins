@@ -98,6 +98,7 @@ struct Settings
     BOOL kinds[KIND_COUNT] = {TRUE, TRUE, TRUE, TRUE};
     INT32 maxSpeed = 2000; // pixels per second; 0 = the game's own speed
     INT32 minFrameMs = 4;  // shortest time between two pictures; 0 = as often as possible
+    INT32 rayHoldMs = 150; // how long a finished ray stays on the screen; 0 = the game's (erased at once)
 
     void Load();
 };
@@ -207,6 +208,9 @@ void Settings::Load()
     value = EraJS::readInt("smooth_missiles.ray_thickness.end", found);
     if (found)
         rayDefault.end = Limit(value, 0, MAX_RAY);
+    value = EraJS::readInt("smooth_missiles.ray_hold_ms", found);
+    if (found)
+        rayHoldMs = Limit(value, 0, 5000);
     for (INT32 kind = 0; kind < KIND_COUNT; ++kind)
     {
         char key[64];
@@ -756,6 +760,17 @@ UINT8 wideGreen[WIDE_ROWS][3];
 INT32 wideHalf = -1; // half-width the plugin's tables are filled for
 INT32 loggedRays = 0;
 
+// The hold of a finished ray. doBolt draws the ray in segments and shows each; when the ray has reached the target
+// it calls drawFrame(true, false, false, 0, true, false) at once (its handleResets tail), which redraws the
+// battlefield and so erases the ray. Nothing waits in between, so at the fast combat speeds the monitor often shows
+// the ray half grown or not at all. While a creature's ray runs, the plugin's drawFrame hook catches that first call
+// made from inside doBolt (by its return address), puts the whole ray on the screen once more and waits
+// ray_hold_ms before letting the battlefield be redrawn.
+constexpr UINT DRAW_FRAME = 0x493FC0;  // combatManager::drawFrame(update, limitCreature, limitDraw, delay, bg, wait)
+constexpr UINT DO_BOLT_SIZE = 0x5C2;   // homm3-decomp: VA(0x005a5c20, 0x5C2)
+bool rayHoldPending = false;           // a creature's ray is being drawn and has not been held yet
+Box rayBox;                            // the ray's area, battle window coordinates
+
 const RayWidth &CreatureRay(INT32 type)
 {
     const auto known = rayByCreature.find(type);
@@ -870,12 +885,68 @@ void __stdcall RayBoltHook(HiHook *hook, void *combat, INT32 handleResets, INT32
                       currentShooterType, start, end, startThickness, endThickness, UINT(color));
         Log("Ray", text);
     }
+    // The area of the whole ray, as doBolt clamps its ends (addBolt) and widens its updates (half the thickness).
+    const INT32 half = ((std::max)(start, end) >> 1) + 1;
+    rayBox.l = (std::min)(Limit(sourceX, 0, 799), Limit(destX, 0, 799)) - half;
+    rayBox.r = (std::max)(Limit(sourceX, 0, 799), Limit(destX, 0, 799)) + half;
+    rayBox.t = (std::min)(Limit(sourceY, 0, 555), Limit(destY, 0, 555)) - half;
+    rayBox.b = (std::max)(Limit(sourceY, 0, 555), Limit(destY, 0, 555)) + half;
+    rayHoldPending = handleResets != 0 && settings.rayHoldMs > 0;
     THISCALL_18(void, hook->GetDefaultFunc(), combat, handleResets, sourceX, sourceY, destX, destY, splitFrequency,
                 maxSplitLength, start, end, color, distortMin, distortMax, segmentLength, drawsPerSegment,
                 distortAlways, delay, flashLighten);
+    rayHoldPending = false;
     // Any other green or white bolt keeps the game's look.
     if (tabled && wideTables == WIDE_READY)
         FillWideTables(0);
+}
+
+// Shows the whole ray (battle window coordinates) on the monitor.
+void ShowRay(void *combat)
+{
+    H3WindowManager *windows = H3WindowManager::Get();
+    H3LoadedPcx16 *screen = windows ? windows->screenPcx16 : nullptr;
+    H3CombatManager *battle = reinterpret_cast<H3CombatManager *>(combat);
+    if (!screen || !battle || !battle->dlg)
+        return;
+    const INT32 originX = battle->dlg->GetX();
+    const INT32 originY = battle->dlg->GetY();
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    Box box = Intersect(rayBox, Box{rect[0], rect[1], rect[2], rect[3]});
+    if (box.Empty())
+        return;
+    box.l += originX;
+    box.r += originX;
+    box.t += originY;
+    box.b += originY;
+    box = Intersect(box, Box{0, 0, screen->width - 1, screen->height - 1});
+    if (box.Empty())
+        return;
+    THISCALL_5(void, UPDATE_SCREEN, windows, box.l, box.t, box.r - box.l + 1, box.b - box.t + 1);
+}
+
+// combatManager::drawFrame: holds a finished creature ray before doBolt's tail redraws the battlefield.
+void __stdcall DrawFrameHook(HiHook *hook, void *combat, INT32 update, INT32 limitCreature, INT32 limitDraw,
+                             INT32 delay, INT32 background, INT32 wait)
+{
+    if (rayHoldPending)
+    {
+        const UINT caller = UINT(hook->GetReturnAddress());
+        if (caller > DO_BOLT && caller < DO_BOLT + DO_BOLT_SIZE)
+        {
+            rayHoldPending = false;
+            const double until = NowMs() + double(settings.rayHoldMs);
+            ShowRay(combat);
+            WaitUntil(until);
+        }
+        else
+        {
+            char text[128];
+            std::snprintf(text, sizeof(text), "ray hold: battlefield redrawn from 0x%X during a ray, not held", caller);
+            LogOnce(128, text);
+        }
+    }
+    THISCALL_7(void, hook->GetDefaultFunc(), combat, update, limitCreature, limitDraw, delay, background, wait);
 }
 
 // Hooks the doBolt call of the ray branch; returns a line for the log.
@@ -893,8 +964,10 @@ bool InstallRays(PatcherInstance *patcher, char *text, size_t size)
         return false;
     }
     patcher->WriteHiHook(call, CALL_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(RayBoltHook));
-    std::snprintf(text, size, "rays: doBolt call 0x%X, thickness %d -> %d (0 = game 5 -> 4)", call, rayDefault.start,
-                  rayDefault.end);
+    if (settings.rayHoldMs > 0)
+        patcher->WriteHiHook(DRAW_FRAME, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(DrawFrameHook));
+    std::snprintf(text, size, "rays: doBolt call 0x%X, thickness %d -> %d (0 = game 5 -> 4), hold %d ms", call,
+                  rayDefault.start, rayDefault.end, settings.rayHoldMs);
     return true;
 }
 
