@@ -30,7 +30,6 @@
     <ClCompile Include="MvRules.cpp" />
     <ClCompile Include="MvExtras.cpp" />
     <ClCompile Include="MvAbilities.cpp" />
-    <ClCompile Include="MvAI.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />

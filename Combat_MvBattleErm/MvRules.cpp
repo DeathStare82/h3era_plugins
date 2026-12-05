@@ -634,7 +634,6 @@ void ResetBattleState()
     turnEventStack = -1;
     ResetExtraBattle();
     ResetAbilityBattle();
-    ResetAiBattle();
 }
 
 void ResetGameState()
@@ -642,8 +641,6 @@ void ResetGameState()
     ResetBattleState();
     ResetExtraGame();
     ResetAbilityGame();
-    ResetAiGame();
-    ResetAnimationGame();
 }
 
 void RegisterRules()
