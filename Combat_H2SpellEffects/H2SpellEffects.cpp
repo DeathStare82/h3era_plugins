@@ -12,7 +12,12 @@
 //   Cold Ray (Ice Bolt by default)  The game flies an ice bolt from the caster to the target
 //                                   (combatManager::shootAnimatedMissile). The plugin shows a row of rings from
 //                                   the DEF named in the settings instead: one ring after another along the same
-//                                   line, each ring playing its frames (a ring that grows) where it appears.
+//                                   line, from the caster to the target. With size_by_distance (the default) the
+//                                   size of a ring depends on its place on the line: the ring at the caster shows
+//                                   the first DEF frame (smallest), the ring at the target the last one (biggest).
+//                                   The rings are drawn the way the game draws its own battle pictures (whole
+//                                   screen buffer, battlefield coordinates), so HD mod moves them with the combat
+//                                   window exactly as it moves the game's pictures (see DrawRing).
 //   Lightning Bolt                  The game drops a lightning sprite on the target from above
 //                                   (combatManager::spellEffect(1, target, 10, false)). The plugin draws a bolt
 //                                   from the caster's hand to the target with the game's own bolt routine
@@ -151,6 +156,11 @@ struct ColdRaySettings
     INT32 endHold = 3;     // pictures the whole row stays after the last ring has finished growing
     BOOL transparent = FALSE;
     BOOL mirrorLeft = TRUE; // mirror the DEF when the ray goes to the left
+    BOOL sizeByDistance = TRUE;   // ring size by place on the ray: first frame at the caster, last at the target
+    BOOL growIn = FALSE;          // with sizeByDistance: a new ring grows from the first frame up to its own size
+    BOOL addWindowOffset = FALSE; // old way: the plugin adds the combat window position itself (see DrawRing)
+    INT32 shiftX = 0;             // pixels, moves the whole row to the right (left when negative)
+    INT32 shiftY = 0;             // pixels, moves the whole row down (up when negative)
 };
 
 struct LightningSettings
@@ -285,6 +295,11 @@ void Settings::Load()
     ReadInt("h2_spell_effects.cold_ray.end_hold", c.endHold, 0, 100);
     ReadBool("h2_spell_effects.cold_ray.transparent", c.transparent);
     ReadBool("h2_spell_effects.cold_ray.mirror_left", c.mirrorLeft);
+    ReadBool("h2_spell_effects.cold_ray.size_by_distance", c.sizeByDistance);
+    ReadBool("h2_spell_effects.cold_ray.grow_in", c.growIn);
+    ReadBool("h2_spell_effects.cold_ray.add_window_offset", c.addWindowOffset);
+    ReadInt("h2_spell_effects.cold_ray.shift_x", c.shiftX, -1000, 1000);
+    ReadInt("h2_spell_effects.cold_ray.shift_y", c.shiftY, -1000, 1000);
 
     LightningSettings &l = lightning;
     ReadBool("h2_spell_effects.lightning.enabled", l.enabled);
@@ -471,6 +486,50 @@ void DrawDef(const Area &area, H3LoadedDef *def, INT32 frame, INT32 x, INT32 y, 
                 transparent ? 1 : 0);
 }
 
+// The whole screen buffer, as the game itself hands it to its DEF drawing during a battle.
+struct ScreenBuffer
+{
+    PUINT8 buffer = nullptr;
+    INT32 width = 0, height = 0, pitch = 0;
+};
+
+bool GameScreen(ScreenBuffer &out)
+{
+    H3WindowManager *windows = H3WindowManager::Get();
+    H3LoadedPcx16 *screen = windows ? windows->screenPcx16 : nullptr;
+    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return false;
+    out.buffer = screen->buffer;
+    out.width = screen->width;
+    out.height = screen->height;
+    out.pitch = screen->scanlineSize;
+    return true;
+}
+
+// A DEF picture at battlefield (x, y), drawn exactly the way the game draws its own battle pictures: the whole
+// screen buffer and battlefield coordinates, without the combat window position. With HD mod (combat window in the
+// middle of a bigger screen) HD moves these pictures with the window by itself. Adding the window position here
+// as well (DrawDef, add_window_offset = 1) moved the rings a second time: the row started far right of and below
+// the hero's hand and ran past the target.
+void DrawRing(const ScreenBuffer &screen, H3LoadedDef *def, INT32 frame, INT32 x, INT32 y, bool mirror, bool transparent)
+{
+    THISCALL_15(void, DRAW_SPELL_EFFECT, def, 0, frame, 0, 0, def->widthDEF, def->heightDEF, screen.buffer, x, y,
+                screen.width, screen.height, screen.pitch, mirror ? 1 : 0, transparent ? 1 : 0);
+}
+
+// Shows the battlefield-sized corner (0, 0) of the screen as well, for a layout where the screen update is moved by
+// the combat window position too. Without such a layout the corner holds nothing new and showing it changes nothing.
+void ShowCorner(const Area &area, const ScreenBuffer &screen)
+{
+    if (area.left == 0 && area.top == 0)
+        return;
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    const INT32 width = (std::min)(rect[2] - rect[0] + 1, screen.width);
+    const INT32 height = (std::min)(rect[3] - rect[1] + 1, screen.height);
+    if (width > 0 && height > 0)
+        THISCALL_5(void, UPDATE_SCREEN, H3WindowManager::Get(), 0, 0, width, height);
+}
+
 // ------------------------------------------------------------------------------------------------
 // Where the spell leaves the caster
 // ------------------------------------------------------------------------------------------------
@@ -593,7 +652,7 @@ struct Point
 bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
 {
     const ColdRaySettings &s = settings.coldRay;
-    char text[256];
+    char text[384];
     H3LoadedDef *def = H3LoadedDef::Load(s.def);
     if (!def)
     {
@@ -611,6 +670,21 @@ bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, I
         def->Dereference();
         return false;
     }
+    ScreenBuffer screen;
+    const bool haveScreen = GameScreen(screen);
+    const bool windowOffset = s.addWindowOffset != FALSE;
+    if (!windowOffset && !haveScreen)
+    {
+        LogOnce(32, "ColdRay", "cold ray: the screen buffer is not known, the game's own missile is shown");
+        def->Dereference();
+        return false;
+    }
+
+    // Moves the whole row (cold_ray.shift_x / shift_y), for fine tuning.
+    fromX += s.shiftX;
+    toX += s.shiftX;
+    fromY += s.shiftY;
+    toY += s.shiftY;
 
     // Ring centres from the hand to the target, both ends included, about `spacing` apart.
     const double dx = double(toX - fromX);
@@ -631,15 +705,38 @@ bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, I
     }
 
     const INT32 count = INT32(rings.size());
-    // Ring i appears at picture (i / ringsPerStep) * spawnEvery and then plays its frames.
+    const bool byDistance = s.sizeByDistance != FALSE;
+    const bool growIn = s.growIn != FALSE;
+
+    // The DEF frame (size) of each ring with size_by_distance: ring 0 (at the hand) the first frame, the last ring
+    // (at the target) the last frame, the rings between them in proportion to their place on the line.
+    std::vector<INT32> sizeFrame(size_t(count), frames - 1);
+    if (count > 1)
+        for (INT32 i = 0; i < count; ++i)
+            sizeFrame[size_t(i)] = Limit(Round(double(frames - 1) * double(i) / double(count - 1)), 0, frames - 1);
+
+    // Ring i appears at picture (i / ringsPerStep) * spawnEvery.
+    //   size_by_distance, grow_in = 0: it shows its own size at once.
+    //   size_by_distance, grow_in = 1: it grows from the first frame up to its own size, one frame per picture.
+    //   size_by_distance = 0 (old way): it plays all frames of the DEF where it appears.
     const INT32 lastAppears = ((count - 1) / s.ringsPerStep) * s.spawnEvery;
-    const INT32 total = lastAppears + frames + s.endHold;
+    INT32 total = 0;
+    if (byDistance)
+        total = lastAppears + (growIn ? frames : 1) + s.endHold;
+    else
+        total = lastAppears + frames + s.endHold;
     const bool mirror = s.mirrorLeft && toX < fromX;
     const INT32 halfW = def->widthDEF / 2;
     const INT32 halfH = def->heightDEF / 2;
 
-    std::snprintf(text, sizeof(text), "cold ray: spell %d, %d rings of \"%s\" (%d frames) from %d,%d to %d,%d",
-                  cast.spell, count, s.def, frames, fromX, fromY, toX, toY);
+    std::snprintf(text, sizeof(text),
+                  "cold ray: spell %d, %d rings of \"%s\" (%d frames, %dx%d) from %d,%d to %d,%d; combat window at "
+                  "%d,%d, screen %dx%d; %s; %s",
+                  cast.spell, count, s.def, frames, INT32(def->widthDEF), INT32(def->heightDEF), fromX, fromY, toX,
+                  toY, area.left + area.shiftX, area.top + area.shiftY, haveScreen ? screen.width : 0,
+                  haveScreen ? screen.height : 0,
+                  windowOffset ? "window position added by the plugin" : "drawn like the game",
+                  byDistance ? (growIn ? "size by distance, growing in" : "size by distance") : "every ring grows");
     LogPlay(text);
 
     for (INT32 t = 0; t < total; ++t)
@@ -648,6 +745,8 @@ bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, I
         // timing, the pictures on top, then the battlefield onto the screen.
         Redraw(combat, 0, s.frameMs, 1);
         BattlefieldArea(combat, area);
+        if (!windowOffset)
+            GameScreen(screen);
         for (INT32 i = 0; i < count; ++i)
         {
             const INT32 age = t - (i / s.ringsPerStep) * s.spawnEvery;
@@ -655,10 +754,21 @@ bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, I
                 break; // the rings further on have not appeared yet
             if (s.ringLife > 0 && age >= s.ringLife)
                 continue;
-            const INT32 frame = (std::min)(age, frames - 1);
-            DrawDef(area, def, frame, rings[i].x - halfW, rings[i].y - halfH, mirror, s.transparent != FALSE);
+            INT32 frame = 0;
+            if (byDistance)
+                frame = growIn ? (std::min)(age, sizeFrame[size_t(i)]) : sizeFrame[size_t(i)];
+            else
+                frame = (std::min)(age, frames - 1);
+            const INT32 x = rings[size_t(i)].x - halfW;
+            const INT32 y = rings[size_t(i)].y - halfH;
+            if (windowOffset)
+                DrawDef(area, def, frame, x, y, mirror, s.transparent != FALSE);
+            else
+                DrawRing(screen, def, frame, x, y, mirror, s.transparent != FALSE);
         }
         ShowArea(area);
+        if (!windowOffset)
+            ShowCorner(area, screen);
     }
     Redraw(combat, 1, 0, 0);
     def->Dereference();
