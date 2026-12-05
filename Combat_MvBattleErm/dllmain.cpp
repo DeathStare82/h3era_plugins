@@ -14,6 +14,8 @@ static _ERH_(OnAfterWog)
     // After WoG has put its own patches in, so the byte checks see the final code.
     mvb::InstallRuleHooks(_PI);
     mvb::InstallExtraHooks(_PI);
+    mvb::InstallAbilityHooks(_PI);
+    mvb::InstallAiHooks(_PI);
 }
 
 static _ERH_(OnGameLeave)
@@ -39,6 +41,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             mvb::RegisterStackFunctions();
             mvb::RegisterRules();
             mvb::RegisterExtras();
+            mvb::RegisterAbilities();
+            mvb::RegisterAi();
         }
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:

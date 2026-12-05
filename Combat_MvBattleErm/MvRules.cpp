@@ -633,12 +633,17 @@ void ResetBattleState()
     firstTurnPending = false;
     turnEventStack = -1;
     ResetExtraBattle();
+    ResetAbilityBattle();
+    ResetAiBattle();
 }
 
 void ResetGameState()
 {
     ResetBattleState();
     ResetExtraGame();
+    ResetAbilityGame();
+    ResetAiGame();
+    ResetAnimationGame();
 }
 
 void RegisterRules()

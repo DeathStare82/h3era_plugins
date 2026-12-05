@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 11;
+constexpr INT32 PLUGIN_VERSION = 15;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -175,6 +175,8 @@ enum RandomPurpose : INT32
     RANDOM_BAD_MORALE,
     RANDOM_BAD_MORALE_AI,
     RANDOM_BAD_LUCK,
+    RANDOM_CASTER_SPELL,
+    RANDOM_ENCHANTER_SPELL,
     RANDOM_RESIST = 16, // + resist site
 };
 INT32 RandomParam(INT32 stackId, INT32 purpose);
@@ -198,7 +200,21 @@ enum HookBit : UINT
     HOOK_BAD_MORALE = 1 << 12,  // MVB_OnBadMorale
     HOOK_RESURRECT_DELAY = 1 << 13, // MVB_Resurrect frame delay
     HOOK_LUCK_AFTER = 1 << 14,      // MVB_OnLuckRoll after the game's own roll when its code is not the known one
-    HOOK_ALL = (1 << 15) - 1,
+    HOOK_CREATURE_SPELLS = 1 << 15, // creature spell tables (can cast, cast, hint, AI)
+    HOOK_CASTER_CONTROLS = 1 << 16, // F and the cast cursor on enemies for Faerie-Dragon-like stacks
+    HOOK_ABILITY_TURN = 1 << 17,    // turn start: Faerie Dragon spell, Enchanter mass spell
+    HOOK_RESURRECTOR = 1 << 18,     // Archangel-like resurrection
+    HOOK_SPELL_REDUCE = 1 << 19,    // Golem-like spell damage
+    HOOK_CLOSE_SHOT = 1 << 20,      // shooting with enemies next to it
+    HOOK_NO_RANGE_PENALTY = 1 << 21,
+    HOOK_NO_WALL_PENALTY = 1 << 22,
+    HOOK_AREA_SHOT = 1 << 23,       // fire / death cloud / physical area shots
+    HOOK_ENCHANTER_MISSILE = 1 << 24, // the Enchanters' ray of light as a shot's flight
+    HOOK_PARTIAL_RAISE = 1 << 25,     // resurrection below one whole creature
+    HOOK_AI_VALUE = 1 << 26,          // the combat AI's value of a stack (MVB_SetAIValue)
+    HOOK_AI_SHOOTER_TARGET = 1 << 27, // AI shooters shoot priority targets first (MVB_SetAITarget)
+    HOOK_AI_MELEE_TARGET = 1 << 28,   // AI melee stacks attack priority targets first (MVB_SetAITarget)
+    HOOK_ALL = (1 << 29) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
@@ -214,10 +230,13 @@ H3LoadedDef *LoadErmDef(const char *function, INT32 nameArg); // reports errors;
 // DEF on stacks as MVB_StackDefPlay does; false when it cannot be shown (hidden battle, another animation...)
 bool PlayDefOnStacks(H3CombatManager *combat, H3LoadedDef *def, H3CombatCreature *const *stacks, INT32 count,
                      INT32 position, INT32 delay, const char *sound);
+// One DEF group of one stack, then back to standing (delay 0 = 100 ms per frame); false when not shown
+bool PlayStackGroup(H3CombatManager *combat, H3CombatCreature *stack, INT32 group, INT32 delay, bool sound);
 
 // Module entry points
 void RegisterAnimations();
 void ResetAnimationQueues();
+void ResetAnimationGame(); // missile flight settings of MVB_SetMissileFlight
 void RegisterStackFunctions();
 void RegisterRules();
 void InstallRuleHooks(PatcherInstance *pi);
@@ -226,6 +245,14 @@ UINT32 RollFallbacks(); // luck/morale checks that found the game's code changed
 void InstallExtraHooks(PatcherInstance *pi);
 void ResetExtraBattle(); // per battle data of MvExtras.cpp
 void ResetExtraGame();   // per game data of MvExtras.cpp
+void RegisterAbilities();
+void InstallAbilityHooks(PatcherInstance *pi);
+void ResetAbilityBattle();
+void ResetAbilityGame();
+void RegisterAi();
+void InstallAiHooks(PatcherInstance *pi);
+void ResetAiBattle();
+void ResetAiGame();
 void ResetBattleState(); // per battle data (stack flags, queues)
 void ResetGameState();   // per game data (creature type settings)
 } // namespace mvb
