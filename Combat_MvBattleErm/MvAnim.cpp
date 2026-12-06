@@ -1,0 +1,1000 @@
+// Battle animations for ERM: DEF on hexes, DEF on stacks, free missiles, simultaneous stack and hero animations.
+#include "MvCore.h"
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace mvb
+{
+namespace
+{
+constexpr INT32 HEX_HEIGHT = 0x34;     // 52
+constexpr INT32 HEX_CENTER_UP = 0x25;  // 0x496590 type 1: centre = square.y - 37
+constexpr INT32 DEFAULT_FRAME_DELAY = 100;
+constexpr INT32 DEFAULT_MISSILE_STEP = 40;  // 0x43F308: one step per 40 pixels
+constexpr INT32 DEFAULT_MISSILE_DELAY = 33; // 0x43F392: 33 ms per step (times the combat speed factor)
+constexpr INT32 GROUP_STANDING = 2;
+constexpr INT32 GROUP_HIT = 3;
+constexpr INT32 HERO_GROUP_CAST = 4;
+constexpr INT32 DEFAULT_CAST_CLIMAX = 5; // 0x63BD4C table, the same for every battle hero DEF
+
+bool animating = false; // the functions below share game fields: no nesting
+
+struct AnimGuard
+{
+    AnimGuard() { animating = true; }
+    ~AnimGuard() { animating = false; }
+};
+
+std::vector<INT32> hexQueue;
+std::vector<INT32> stackDefQueue;
+struct StackAnimEntry
+{
+    INT32 id;
+    INT32 group; // -1 = the group given to MVB_StackAnimPlay
+};
+std::vector<StackAnimEntry> stackAnimQueue;
+
+INT32 Arg(INT32 n)
+{
+    return Era::x[n];
+}
+
+INT32 OrDefault(INT32 value, INT32 fallback)
+{
+    return value > 0 ? value : fallback;
+}
+
+void Error(const char *function, const char *what, const char *detail = nullptr)
+{
+    char text[512];
+    if (detail)
+        _snprintf_s(text, sizeof(text), _TRUNCATE, "%s: %s (%s)", function, what, detail);
+    else
+        _snprintf_s(text, sizeof(text), _TRUNCATE, "%s: %s", function, what);
+    if (Era::ShowErmError)
+        Era::ShowErmError(text);
+}
+
+INT32 GroupFrames(const H3LoadedDef *def, INT32 group)
+{
+    // The same checks as the game (0x5A6BD9): group exists in activeGroups and has frames.
+    if (!def || !def->groups || group < 0 || group >= def->groupsCount)
+        return 0;
+    if (def->activeGroups && !def->activeGroups[group])
+        return 0;
+    const H3LoadedDef::DefGroup *frames = def->groups[group];
+    return frames ? frames->count : 0;
+}
+
+H3LoadedDef *LoadDef(const char *function, INT32 nameArg)
+{
+    const char *name = ErmString(nameArg);
+    if (!name)
+    {
+        Error(function, "DEF name is missing");
+        return nullptr;
+    }
+    H3LoadedDef *def = H3LoadedDef::Load(name);
+    if (!def)
+    {
+        Error(function, "DEF not found", name);
+        return nullptr;
+    }
+    if (GroupFrames(def, 0) <= 0)
+    {
+        def->Dereference();
+        Error(function, "DEF has no frames in group 0", name);
+        return nullptr;
+    }
+    return def;
+}
+
+// The original spell animation table is in read-only memory (.rdata of HEROES3.EXE); WoG moves it, but write
+// through VirtualProtect so it works either way.
+void WriteInt(INT32 *where, INT32 value)
+{
+    DWORD oldProtect = 0;
+    if (VirtualProtect(where, sizeof(INT32), PAGE_EXECUTE_READWRITE, &oldProtect))
+    {
+        *where = value;
+        VirtualProtect(where, sizeof(INT32), oldProtect, &oldProtect);
+    }
+}
+
+// Draws a DEF frame with one of the game's DEF blitters, which share their arguments:
+//   0x47BA90 (spell animations on hexes, as 0x496590 uses it), 0x47B610 (missiles, as 0x43F4AA uses it)
+//   (group, frame, srcX, srcY, srcWidth, srcHeight, buffer, x, y, bufferWidth, bufferHeight, pitch, mirror, flag)
+// x, y are battlefield coordinates (as squares give them). The buffer handed over is the battlefield part of the
+// screen (BattleOrigin + BATTLE_RECT), so the blitter's own clipping keeps the picture inside the battlefield:
+// with HD mod the area around the combat window (HD panels, adventure map) is never redrawn during the animation,
+// and a picture reaching into it would leave a trail there. The bottom panel of the combat window stays untouched
+// too. The pixel size is the same for every 16-bit picture of the game (2 bytes, 4 in HD mod's 32-bit mode).
+void DrawDefOnBattlefield(H3CombatManager *combat, UINT blitter, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x,
+                          INT32 y, bool mirror, INT32 flag)
+{
+    H3LoadedPcx16 *screen = H3WindowManager::Get()->screenPcx16;
+    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return;
+    INT32 originX, originY;
+    BattleOrigin(combat, originX, originY);
+    PUINT8 buffer = screen->buffer;
+    INT32 width = screen->width;
+    INT32 height = screen->height;
+    x += originX;
+    y += originY;
+
+    const INT32 *rect = reinterpret_cast<const INT32 *>(adr::BATTLE_RECT);
+    const INT32 left = (std::max)(originX + rect[0], 0);
+    const INT32 top = (std::max)(originY + rect[1], 0);
+    const INT32 right = (std::min)(originX + rect[2] + 1, screen->width);
+    const INT32 bottom = (std::min)(originY + rect[3] + 1, screen->height);
+    const INT32 pixelSize = screen->scanlineSize / screen->width;
+    if ((pixelSize == 2 || pixelSize == 4) && right > left && bottom > top)
+    {
+        buffer += top * screen->scanlineSize + left * pixelSize;
+        width = right - left;
+        height = bottom - top;
+        x -= left;
+        y -= top;
+    }
+    THISCALL_15(void, blitter, def, group, frame, 0, 0, def->widthDEF, def->heightDEF, buffer, x, y, width, height,
+                screen->scanlineSize, mirror ? 1 : 0, flag);
+}
+
+void DrawOnScreen(H3CombatManager *combat, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y, bool mirror,
+                  bool transparent)
+{
+    DrawDefOnBattlefield(combat, 0x47BA90, def, group, frame, x, y, mirror, transparent ? 1 : 0);
+}
+
+void DrawMissileOnScreen(H3CombatManager *combat, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y,
+                         bool mirror)
+{
+    DrawDefOnBattlefield(combat, 0x47B610, def, group, frame, x, y, mirror, 1);
+}
+
+void PlayStackSound(const H3CombatCreature *stack, INT32 group)
+{
+    UINT offset = 0;
+    if (group == 0 || group == 20 || group == 21)
+        offset = st::SOUND_MOVE;
+    else if (group >= 11 && group <= 13)
+        offset = st::SOUND_ATTACK;
+    else if (group >= 14 && group <= 19)
+        offset = st::SOUND_SHOT;
+    else if (group == GROUP_HIT)
+        offset = st::SOUND_HIT;
+    else if (group == 4)
+        offset = st::SOUND_DEFEND;
+    else if (group == 5)
+        offset = st::SOUND_DEATH;
+    if (!offset)
+        return;
+    H3WavFile *wav = Field<H3WavFile *>(stack, offset);
+    if (wav)
+        THISCALL_2(void, 0x59A510, H3SoundManager::Get(), wav); // what the game does at 0x43F155
+}
+
+// List parameters: P(count)/(item 1)/.../(item 15). The count comes first because ERM passes 0 for every
+// parameter left out, and 0 is a real hex and a real stack.
+INT32 ListCount()
+{
+    return Arg(1) < 0 ? 0 : (std::min)(Arg(1), 15);
+}
+
+INT32 ListItem(INT32 i)
+{
+    return Arg(2 + i);
+}
+
+void AddUnique(std::vector<INT32> &list, INT32 value)
+{
+    if (std::find(list.begin(), list.end(), value) == list.end())
+        list.push_back(value);
+}
+
+// ------------------------------------------------------------------------------------------------
+// DEF on hexes
+// ------------------------------------------------------------------------------------------------
+
+// !!FU(MVB_HexDefAdd):P(count)/(hex1)/.../(hex15);   any number of calls, then MVB_HexDefPlay.
+void __stdcall OnHexDefAdd(Era::TEvent *)
+{
+    for (INT32 i = 0; i < ListCount(); ++i)
+        if (ListItem(i) >= 0 && ListItem(i) < HEXES)
+            AddUnique(hexQueue, ListItem(i));
+}
+
+// !!FU(MVB_HexDefAddV):P(first v index)/(count);   hexes taken from v(first) .. v(first + count - 1)
+void __stdcall OnHexDefAddV(Era::TEvent *)
+{
+    const INT32 first = Arg(1);
+    const INT32 count = Arg(2);
+    if (first < 1 || count <= 0 || first + count - 1 > 10000)
+    {
+        Error("MVB_HexDefAddV", "v index range must be within v1..v10000");
+        return;
+    }
+    for (INT32 i = 0; i < count; ++i)
+    {
+        const INT32 hex = Era::v[first + i];
+        if (hex >= 0 && hex < HEXES)
+            AddUnique(hexQueue, hex);
+    }
+}
+
+void __stdcall OnHexDefClear(Era::TEvent *)
+{
+    hexQueue.clear();
+}
+
+// !!FU(MVB_HexDefPlay):P^def^/(position)/(delay)/(mirror)/(transparent)/(dx)/(dy)/^sound^;
+//   position 0 = stands on the hex, 1 = centred on the hex, 2 = left edge of the hex, 3 = battlefield corner (0,0)
+//   delay = ms per frame (0 = 100), scaled by the combat speed option like every battle animation.
+void __stdcall OnHexDefPlay(Era::TEvent *)
+{
+    std::vector<INT32> hexes;
+    hexes.swap(hexQueue); // the list is used once, whatever happens below
+    H3CombatManager *combat = Combat();
+    if (!combat || animating || !CanAnimate(combat) || hexes.empty())
+        return;
+    H3LoadedDef *def = LoadDef("MVB_HexDefPlay", Arg(1));
+    if (!def)
+        return;
+    AnimGuard guard;
+    const INT32 position = Arg(2);
+    const INT32 delay = OrDefault(Arg(3), DEFAULT_FRAME_DELAY);
+    const bool mirror = Arg(4) != 0;
+    const bool transparent = Arg(5) != 0;
+    const INT32 dx = Arg(6);
+    const INT32 dy = Arg(7);
+    const INT32 width = def->widthDEF;
+    const INT32 height = def->heightDEF;
+
+    struct Point
+    {
+        INT32 x, y;
+    };
+    std::vector<Point> points;
+    for (const INT32 hex : hexes)
+    {
+        const H3CombatSquare &square = Square(combat, hex);
+        Point p;
+        switch (position)
+        {
+        case 1: // 0x496590 type 1
+            p.x = square.x - width / 2;
+            p.y = square.y - height / 2 - HEX_CENTER_UP;
+            break;
+        case 2: // 0x496590 type 4
+            p.x = square.left;
+            p.y = square.top + HEX_HEIGHT - height;
+            break;
+        case 3:
+            p.x = 0;
+            p.y = 0;
+            break;
+        default: // 0x496590 type 0
+            p.x = square.x - width / 2;
+            p.y = square.top + HEX_HEIGHT - height;
+            break;
+        }
+        p.x += dx;
+        p.y += dy;
+        points.push_back(p);
+    }
+
+    PlaySoundName(ErmString(Arg(8)));
+    const INT32 frames = GroupFrames(def, 0);
+    for (INT32 frame = 0; frame < frames; ++frame)
+    {
+        // The game's own steps (0x4966DD): battlefield into the screen buffer with frame timing, the DEF on top,
+        // then the battlefield rectangle onto the screen.
+        Redraw(combat, 0, 0, 0, delay, 1, 1);
+        for (const Point &p : points)
+            DrawOnScreen(combat, def, 0, frame, p.x, p.y, mirror, transparent);
+        ShowBattlefield(combat);
+    }
+    Redraw(combat, 1, 0, 0, 0, 1, 0);
+    def->Dereference();
+}
+
+// ------------------------------------------------------------------------------------------------
+// DEF on stacks (the game's own spell animation drawing: 2-hex stacks centred, left-looking stacks mirrored)
+// ------------------------------------------------------------------------------------------------
+
+// !!FU(MVB_StackDefAdd):P(count)/(stack1)/.../(stack15);   stack = 0..41 (side * 21 + index, as !!BM)
+void __stdcall OnStackDefAdd(Era::TEvent *)
+{
+    for (INT32 i = 0; i < ListCount(); ++i)
+        if (ListItem(i) >= 0 && ListItem(i) < STACK_IDS)
+            AddUnique(stackDefQueue, ListItem(i));
+}
+
+// !!FU(MVB_StackDefAddSide):P(side);   every living stack of side 0 or 1, -1 = both sides
+void __stdcall OnStackDefAddSide(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    if (!combat)
+        return;
+    for (INT32 id = 0; id < STACK_IDS; ++id)
+        if ((Arg(1) < 0 || id / SIDE_STACKS == Arg(1)) && LiveStack(combat, id))
+            AddUnique(stackDefQueue, id);
+}
+
+void __stdcall OnStackDefClear(Era::TEvent *)
+{
+    stackDefQueue.clear();
+}
+
+// Plays a DEF on several stacks at once with the game's own per-stack magic animation drawing.
+// The stack drawing (0x43E4B5) draws combat->MAGIC_DEF frame MAGIC_FRAME on every stack with MAGIC_TARGET set,
+// positioned by MagicAni[MAGIC_ID].Type and mirrored for stacks that look left. Entry 0 is borrowed for the type.
+void PlayDefOnStacksNow(H3CombatManager *combat, H3LoadedDef *def, H3CombatCreature *const *stacks, INT32 count,
+                        INT32 position, INT32 delay, bool showHit, bool transparent, const char *sound)
+{
+    AnimGuard guard;
+    INT32 *const magicType = reinterpret_cast<INT32 *>(DwordAt(adr::MAGIC_TYPE_OPERAND)); // &MagicAni[0].Type
+    void *const oldDef = Field<void *>(combat, cm::MAGIC_DEF);
+    const INT32 oldId = Field<INT32>(combat, cm::MAGIC_ID);
+    const INT32 oldFrame = Field<INT32>(combat, cm::MAGIC_FRAME);
+    const INT32 oldType = *magicType;
+    WriteInt(magicType, (position & 0xF) | (transparent ? 0x100 : 0));
+    Field<void *>(combat, cm::MAGIC_DEF) = def;
+    Field<INT32>(combat, cm::MAGIC_ID) = 0;
+
+    const INT32 frames = GroupFrames(def, 0);
+    std::vector<INT32> hitFrames(count, 0);
+    INT32 total = frames;
+    for (INT32 i = 0; i < count; ++i)
+    {
+        Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 1;
+        if (showHit && Field<INT32>(stacks[i], st::ANIM) != GROUP_HIT)
+        {
+            hitFrames[i] = GroupFrames(Field<H3LoadedDef *>(stacks[i], st::DEF), GROUP_HIT);
+            if (hitFrames[i] > 0)
+            {
+                Field<INT32>(stacks[i], st::ANIM) = GROUP_HIT;
+                Field<INT32>(stacks[i], st::FRAME) = 0;
+                total = (std::max)(total, hitFrames[i]);
+            }
+        }
+    }
+    PlaySoundName(sound);
+    for (INT32 t = 0; t < total; ++t)
+    {
+        for (INT32 i = 0; i < count; ++i)
+        {
+            if (t >= frames)
+                Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 0;
+            if (hitFrames[i] > 0)
+            {
+                if (t < hitFrames[i])
+                    Field<INT32>(stacks[i], st::FRAME) = t;
+                else if (Field<INT32>(stacks[i], st::ANIM) == GROUP_HIT)
+                {
+                    Field<INT32>(stacks[i], st::ANIM) = GROUP_STANDING;
+                    Field<INT32>(stacks[i], st::FRAME) = 0;
+                }
+            }
+        }
+        Field<INT32>(combat, cm::MAGIC_FRAME) = (std::min)(t, frames - 1);
+        Redraw(combat, 1, 0, 0, delay, 1, 1);
+    }
+    for (INT32 i = 0; i < count; ++i)
+    {
+        Field<UINT8>(stacks[i], st::MAGIC_TARGET) = 0;
+        if (hitFrames[i] > 0 && Field<INT32>(stacks[i], st::ANIM) == GROUP_HIT)
+        {
+            Field<INT32>(stacks[i], st::ANIM) = GROUP_STANDING;
+            Field<INT32>(stacks[i], st::FRAME) = 0;
+        }
+    }
+    Field<void *>(combat, cm::MAGIC_DEF) = oldDef;
+    Field<INT32>(combat, cm::MAGIC_ID) = oldId;
+    Field<INT32>(combat, cm::MAGIC_FRAME) = oldFrame;
+    WriteInt(magicType, oldType);
+    Redraw(combat, 1, 0, 0, 0, 1, 0);
+}
+
+// !!FU(MVB_StackDefPlay):P^def^/(position)/(delay)/(show hit)/(transparent)/^sound^;
+//   position: the game's spell animation types: 0 = on the ground under the stack, 1 = centred on the creature,
+//             2 = above the creature, 3 = the game's type 3
+//   show hit = 1: the stacks play their "getting hit" animation at the same time (as BM:V / 0x4963C0 does)
+void __stdcall OnStackDefPlay(Era::TEvent *)
+{
+    std::vector<INT32> ids;
+    ids.swap(stackDefQueue);
+    H3CombatManager *combat = Combat();
+    if (!combat || animating || !CanAnimate(combat) || ids.empty())
+        return;
+    if (!(hookBits & HOOK_MAGIC_TYPE))
+    {
+        Error("MVB_StackDefPlay", "the spell animation table was changed by another mod; use MVB_HexDefPlay");
+        return;
+    }
+    std::vector<H3CombatCreature *> stacks;
+    for (const INT32 id : ids)
+        if (H3CombatCreature *stack = LiveStack(combat, id))
+            stacks.push_back(stack);
+    if (stacks.empty())
+        return;
+    H3LoadedDef *def = LoadDef("MVB_StackDefPlay", Arg(1));
+    if (!def)
+        return;
+    PlayDefOnStacksNow(combat, def, stacks.data(), INT32(stacks.size()), Arg(2), OrDefault(Arg(3), DEFAULT_FRAME_DELAY),
+                       Arg(4) != 0, Arg(5) != 0, ErmString(Arg(6)));
+    def->Dereference();
+}
+
+// ------------------------------------------------------------------------------------------------
+// Missiles
+// ------------------------------------------------------------------------------------------------
+
+// Frame for an angle (degrees, +90 = straight up, -90 = straight down), as 0x469540 picks a missile frame:
+// the first frame whose angle is closer than the next one. Angles come from cranim.txt of a creature type,
+// or are spread evenly from +90 (first frame) to -90 (last frame).
+INT32 FrameForAngle(INT32 frames, float angle, INT32 angleCreature)
+{
+    if (frames <= 1)
+        return 0;
+    float angles[64];
+    const INT32 n = (std::min)(frames, 64);
+    const UINT8 *cranim = reinterpret_cast<const UINT8 *>(DwordAt(adr::CRANIM_TABLE));
+    // Creature type 0 (Pikemen) never shoots, so 0 and below mean "evenly spread".
+    const bool fromCreature = angleCreature > 0 && angleCreature < 4096 && cranim && n <= 12;
+    for (INT32 i = 0; i < n; ++i)
+        angles[i] = fromCreature ? reinterpret_cast<const float *>(cranim + angleCreature * 0x54 + 0xC)[i]
+                                 : 90.0f - 180.0f * float(i) / float(n - 1);
+    INT32 i = 1;
+    while (i < n && (angles[i - 1] + angles[i]) / 2.0f >= angle)
+        ++i;
+    return i - 1;
+}
+
+// mode 0: frame by angle in group 0 (arrows, bolts); mode 1: frames of group 0 played in turn (fireballs, orbs);
+// mode 2: group by angle (group 0 = up ... last group = down), frames of that group played in turn.
+void FlyMissile(const char *function, H3CombatManager *combat, INT32 nameArg, INT32 fromX, INT32 fromY, INT32 toX,
+                INT32 toY, INT32 speed, INT32 delay, INT32 mode, INT32 angleCreature, INT32 soundArg)
+{
+    if (!combat || animating || !CanAnimate(combat))
+        return;
+    H3LoadedDef *def = LoadDef(function, nameArg);
+    if (!def)
+        return;
+    AnimGuard guard;
+    speed = OrDefault(speed, DEFAULT_MISSILE_STEP);
+    delay = OrDefault(delay, DEFAULT_MISSILE_DELAY);
+    const INT32 dx = toX - fromX;
+    const INT32 dy = toY - fromY;
+    const double distance = std::sqrt(double(dx) * dx + double(dy) * dy);
+    const INT32 steps = (std::max)(1, INT32(distance / speed + 0.5));
+    const float angle = float(std::atan2(double(-dy), double(std::abs(dx))) * 57.29577951308232); // 0x4694F8
+    const bool mirror = dx < 0; // missile DEFs point right; the game mirrors them for shots to the left (0x43F46A)
+
+    INT32 group = 0;
+    if (mode == 2)
+    {
+        INT32 groups = 0;
+        while (groups < def->groupsCount && GroupFrames(def, groups) > 0)
+            ++groups;
+        group = FrameForAngle((std::max)(groups, 1), angle, -1);
+    }
+    const INT32 frames = (std::max)(1, GroupFrames(def, group));
+    const INT32 angleFrame = mode == 0 ? FrameForAngle(frames, angle, angleCreature) : 0;
+    const INT32 width = def->widthDEF;
+    const INT32 height = def->heightDEF;
+
+    PlaySoundName(ErmString(soundArg));
+    for (INT32 step = 0; step <= steps; ++step)
+    {
+        const INT32 x = fromX + dx * step / steps;
+        const INT32 y = fromY + dy * step / steps;
+        const INT32 frame = mode == 0 ? angleFrame : step % frames;
+        Redraw(combat, 0, 0, 0, delay, 1, 1);
+        DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
+        ShowBattlefield(combat);
+    }
+    Redraw(combat, 1, 0, 0, 0, 1, 0);
+    def->Dereference();
+}
+
+INT32 HexCenterX(H3CombatManager *combat, INT32 hex)
+{
+    return Square(combat, hex).x;
+}
+
+INT32 HexCenterY(H3CombatManager *combat, INT32 hex)
+{
+    return Square(combat, hex).top + HEX_HEIGHT / 2;
+}
+
+// !!FU(MVB_Missile):P^def^/(from hex)/(to hex)/(speed)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/^sound^;
+//   flies between hex centres; dy moves the start/end point up (-) or down (+) in pixels.
+//   speed = pixels per step (0 = 40, the game's), delay = ms per step (0 = 33, the game's).
+//   angle creature = creature type whose cranim.txt missile angles are used (0 or -1 = evenly spread angles).
+void __stdcall OnMissile(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    const INT32 from = Arg(2);
+    const INT32 to = Arg(3);
+    if (!combat)
+        return;
+    if (from < 0 || from >= HEXES || to < 0 || to >= HEXES)
+    {
+        Error("MVB_Missile", "hex must be 0..186");
+        return;
+    }
+    FlyMissile("MVB_Missile", combat, Arg(1), HexCenterX(combat, from), HexCenterY(combat, from) + Arg(8),
+               HexCenterX(combat, to), HexCenterY(combat, to) + Arg(9), Arg(4), Arg(5), Arg(6), Arg(7), Arg(10));
+}
+
+// 0x469460: a shot starts at the shooter's hex + its cranim missile offset (mirrored when the shooter looks left).
+void ShooterOrigin(H3CombatManager *combat, H3CombatCreature *shooter, INT32 &x, INT32 &y)
+{
+    const INT32 type = Field<INT32>(shooter, st::TYPE);
+    const H3CombatSquare &square = Square(combat, Field<INT32>(shooter, st::POSITION));
+    INT32 offsetX = 0;
+    INT32 offsetY = 0;
+    const UINT8 *cranim = reinterpret_cast<const UINT8 *>(DwordAt(adr::CRANIM_TABLE));
+    if (cranim && type >= 0 && type < 4096)
+    {
+        offsetX = *reinterpret_cast<const INT16 *>(cranim + type * 0x54 + 4);
+        offsetY = *reinterpret_cast<const INT16 *>(cranim + type * 0x54 + 6);
+    }
+    x = Field<INT32>(shooter, st::FACING) ? square.x + offsetX : square.x - offsetX;
+    y = square.y + offsetY;
+}
+
+// !!FU(MVB_MissileStack):P^def^/(from stack)/(to stack)/(speed)/(delay)/(mode)/(angle creature)/^sound^;
+//   starts where the shooter's arrow starts (cranim.txt missile offset, by the way the stack looks) and ends at
+//   the middle of the target's body, as a real shot does.
+//   angle creature 0 = the shooter's own type (default), -1 = evenly spread angles, n = creature type n.
+void __stdcall OnMissileStack(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    if (!combat)
+        return;
+    H3CombatCreature *shooter = LiveStack(combat, Arg(2));
+    H3CombatCreature *target = LiveStack(combat, Arg(3));
+    if (!shooter || !target)
+        return;
+    INT32 fromX = 0;
+    INT32 fromY = 0;
+    ShooterOrigin(combat, shooter, fromX, fromY);
+    const INT32 type = Field<INT32>(shooter, st::TYPE);
+    const INT32 angleCreature = Arg(7) == 0 ? type : Arg(7);
+    FlyMissile("MVB_MissileStack", combat, Arg(1), fromX, fromY, target->GetX(), target->GetY(), Arg(4), Arg(5),
+               Arg(6), angleCreature, Arg(8));
+}
+
+// !!FU(MVB_MissileHexStack):P^def^/(from hex)/(to stack)/(speed)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/
+//                           ^sound^;   from a hex centre to the middle of the target's body (as a shot ends)
+void __stdcall OnMissileHexStack(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    if (!combat)
+        return;
+    const INT32 from = Arg(2);
+    if (from < 0 || from >= HEXES)
+    {
+        Error("MVB_MissileHexStack", "hex must be 0..186");
+        return;
+    }
+    H3CombatCreature *target = LiveStack(combat, Arg(3));
+    if (!target)
+        return;
+    FlyMissile("MVB_MissileHexStack", combat, Arg(1), HexCenterX(combat, from), HexCenterY(combat, from) + Arg(8),
+               target->GetX(), target->GetY() + Arg(9), Arg(4), Arg(5), Arg(6), Arg(7), Arg(10));
+}
+
+// !!FU(MVB_MissileStackHex):P^def^/(from stack)/(to hex)/(speed)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/
+//                           ^sound^;   from where the stack's arrow starts to a hex centre
+//   angle creature 0 = the stack's own type (as MVB_MissileStack), -1 = evenly spread angles, n = creature type n.
+void __stdcall OnMissileStackHex(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    if (!combat)
+        return;
+    const INT32 to = Arg(3);
+    if (to < 0 || to >= HEXES)
+    {
+        Error("MVB_MissileStackHex", "hex must be 0..186");
+        return;
+    }
+    H3CombatCreature *shooter = LiveStack(combat, Arg(2));
+    if (!shooter)
+        return;
+    INT32 fromX = 0;
+    INT32 fromY = 0;
+    ShooterOrigin(combat, shooter, fromX, fromY);
+    const INT32 angleCreature = Arg(7) == 0 ? Field<INT32>(shooter, st::TYPE) : Arg(7);
+    FlyMissile("MVB_MissileStackHex", combat, Arg(1), fromX, fromY + Arg(8), HexCenterX(combat, to),
+               HexCenterY(combat, to) + Arg(9), Arg(4), Arg(5), Arg(6), angleCreature, Arg(10));
+}
+
+// !!FU(MVB_MissileEnchanter):P(from)/(to)/(mode)/(from dy)/(to dy)/^sound^;
+//   the Enchanters' ray of light (0x5A00F0: 0x467990 with the DEFs c20spx0..4 chosen by angle, at the game's speed).
+//   mode 0 stack -> stack (as an Enchanter's shot: from where its arrow starts to the middle of the target's body),
+//   1 stack -> hex, 2 hex -> stack, 3 hex -> hex.
+void __stdcall OnMissileEnchanter(Era::TEvent *)
+{
+    const char *const name = "MVB_MissileEnchanter";
+    H3CombatManager *combat = Combat();
+    if (!combat)
+        return;
+    const INT32 mode = Arg(3);
+    if (mode < 0 || mode > 3)
+    {
+        Error(name, "mode must be 0..3");
+        return;
+    }
+    const bool fromStack = mode == 0 || mode == 1;
+    const bool toStack = mode == 0 || mode == 2;
+    INT32 x[2] = {0, 0};
+    INT32 y[2] = {0, 0};
+    for (INT32 end = 0; end < 2; ++end)
+    {
+        const INT32 value = Arg(1 + end);
+        if (end == 0 ? fromStack : toStack)
+        {
+            H3CombatCreature *stack = LiveStack(combat, value);
+            if (!stack)
+                return;
+            if (end == 0)
+                ShooterOrigin(combat, stack, x[0], y[0]);
+            else
+            {
+                x[1] = stack->GetX();
+                y[1] = stack->GetY();
+            }
+        }
+        else
+        {
+            if (value < 0 || value >= HEXES)
+            {
+                Error(name, "hex must be 0..186");
+                return;
+            }
+            x[end] = HexCenterX(combat, value);
+            y[end] = HexCenterY(combat, value);
+        }
+    }
+    if (animating || !CanAnimate(combat))
+        return;
+    AnimGuard guard;
+    PlaySoundName(ErmString(Arg(6)));
+    THISCALL_8(void, 0x467990, combat, x[0], y[0] + Arg(4), x[1], y[1] + Arg(5), 5, 0x642210, 0x6421FC);
+}
+
+// !!FU(MVB_MissilePx):P^def^/(x1)/(y1)/(x2)/(y2)/(speed)/(delay)/(mode)/(angle creature)/^sound^;
+//   battlefield pixels: (0,0) = top left corner of the combat window, wherever HD mod puts it
+void __stdcall OnMissilePx(Era::TEvent *)
+{
+    FlyMissile("MVB_MissilePx", Combat(), Arg(1), Arg(2), Arg(3), Arg(4), Arg(5), Arg(6), Arg(7), Arg(8), Arg(9),
+               Arg(10));
+}
+
+// ------------------------------------------------------------------------------------------------
+// Several stacks animate at once (the way Enchanters cast: all frames advance together, one redraw per frame)
+// ------------------------------------------------------------------------------------------------
+
+// !!FU(MVB_StackAnimAdd):P(count)/(stack1)/.../(stack15);
+void __stdcall OnStackAnimAdd(Era::TEvent *)
+{
+    for (INT32 i = 0; i < ListCount(); ++i)
+    {
+        const INT32 id = ListItem(i);
+        if (id < 0 || id >= STACK_IDS)
+            continue;
+        bool found = false;
+        for (const StackAnimEntry &entry : stackAnimQueue)
+            found = found || entry.id == id;
+        if (!found)
+            stackAnimQueue.push_back(StackAnimEntry{id, -1});
+    }
+}
+
+// !!FU(MVB_StackAnimSet):P(stack)/(group);   this stack plays its own group (others use the group of Play)
+void __stdcall OnStackAnimSet(Era::TEvent *)
+{
+    const INT32 id = Arg(1);
+    if (id < 0 || id >= STACK_IDS)
+        return;
+    for (StackAnimEntry &entry : stackAnimQueue)
+        if (entry.id == id)
+        {
+            entry.group = Arg(2);
+            return;
+        }
+    stackAnimQueue.push_back(StackAnimEntry{id, Arg(2)});
+}
+
+// !!FU(MVB_StackAnimAddSide):P(side);   -1 = both sides
+void __stdcall OnStackAnimAddSide(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    if (!combat)
+        return;
+    for (INT32 id = 0; id < STACK_IDS; ++id)
+    {
+        if ((Arg(1) >= 0 && id / SIDE_STACKS != Arg(1)) || !LiveStack(combat, id))
+            continue;
+        bool found = false;
+        for (const StackAnimEntry &entry : stackAnimQueue)
+            found = found || entry.id == id;
+        if (!found)
+            stackAnimQueue.push_back(StackAnimEntry{id, -1});
+    }
+}
+
+void __stdcall OnStackAnimClear(Era::TEvent *)
+{
+    stackAnimQueue.clear();
+}
+
+// !!FU(MVB_StackAnimPlay):P(group)/(delay)/(stand after)/(sound);
+//   group: creature DEF group (11..13 attack, 14..16 shoot, 3 getting hit, 4 defend, 5 death, ...); -1 = only
+//   the stacks given with MVB_StackAnimSet. stand after: 0/1 = back to standing (default), 2 = keep the last frame.
+//   sound 1 = the first stack's sound for that group.
+void __stdcall OnStackAnimPlay(Era::TEvent *)
+{
+    std::vector<StackAnimEntry> entries;
+    entries.swap(stackAnimQueue);
+    H3CombatManager *combat = Combat();
+    if (!combat || animating || !CanAnimate(combat) || entries.empty())
+        return;
+    AnimGuard guard;
+    const INT32 delay = OrDefault(Arg(2), DEFAULT_FRAME_DELAY);
+    // An omitted ERM parameter is 0, so 0 and 1 both mean "back to standing"; 2 keeps the last frame.
+    const bool returnToStand = Arg(3) != 2;
+
+    struct Running
+    {
+        H3CombatCreature *stack;
+        INT32 group;
+        INT32 frames;
+    };
+    std::vector<Running> running;
+    INT32 total = 0;
+    for (const StackAnimEntry &entry : entries)
+    {
+        H3CombatCreature *stack = LiveStack(combat, entry.id);
+        const INT32 group = entry.group >= 0 ? entry.group : Arg(1);
+        if (!stack || group < 0)
+            continue;
+        const INT32 frames = GroupFrames(Field<H3LoadedDef *>(stack, st::DEF), group);
+        if (frames <= 0)
+            continue;
+        Field<INT32>(stack, st::ANIM) = group;
+        Field<INT32>(stack, st::FRAME) = 0;
+        running.push_back(Running{stack, group, frames});
+        total = (std::max)(total, frames);
+    }
+    if (running.empty())
+        return;
+    if (Arg(4))
+        PlayStackSound(running[0].stack, running[0].group);
+    for (INT32 t = 0; t < total; ++t)
+    {
+        for (const Running &r : running)
+            Field<INT32>(r.stack, st::FRAME) = (std::min)(t, r.frames - 1);
+        Redraw(combat, 1, 0, 0, delay, 1, 1); // 0x4963C0 animates a stack being hit this way
+    }
+    if (returnToStand)
+    {
+        for (const Running &r : running)
+        {
+            if (!IsLive(r.stack))
+                continue;
+            Field<INT32>(r.stack, st::ANIM) = GROUP_STANDING;
+            Field<INT32>(r.stack, st::FRAME) = 0;
+        }
+        Redraw(combat, 1, 0, 0, 0, 1, 0);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Battle heroes
+// ------------------------------------------------------------------------------------------------
+
+H3LoadedDef *HeroDef(H3CombatManager *combat, INT32 side)
+{
+    if (!combat || side < 0 || side > 1 || !Field<void *>(combat, cm::HERO + side * 4))
+        return nullptr;
+    return Field<H3LoadedDef *>(combat, cm::HERO_DEF + side * 4);
+}
+
+INT32 CastClimax(H3CombatManager *combat, INT32 side)
+{
+    // 0x5A04F0: table[sex + faction * 2].castFrame (0x63BD44 + 0x10 * index + 8); 5 for every original DEF.
+    const UINT8 *hero = Field<const UINT8 *>(combat, cm::HERO + side * 4);
+    if (!hero || !CodeMatches(0x5A051B, "8B 82"))
+        return DEFAULT_CAST_CLIMAX;
+    const UINT tableField = DwordAt(0x5A051D); // operand of "mov eax,[edx+castFrameTable]"
+    const UINT8 *heroInfo = reinterpret_cast<const UINT8 *>(DwordAt(0x67DCE8));
+    const UINT8 *classes = reinterpret_cast<const UINT8 *>(DwordAt(0x67DCEC));
+    if (!heroInfo || !classes)
+        return DEFAULT_CAST_CLIMAX;
+    const INT32 heroId = *reinterpret_cast<const INT32 *>(hero + 0x1A);
+    const INT32 heroClass = *reinterpret_cast<const INT32 *>(hero + 0x30);
+    if (heroId < 0 || heroId >= 1024 || heroClass < 0 || heroClass >= 64)
+        return DEFAULT_CAST_CLIMAX;
+    const INT32 sex = *reinterpret_cast<const INT32 *>(heroInfo + heroId * 0x5C);
+    const INT32 faction = *reinterpret_cast<const INT32 *>(classes + heroClass * 0x40);
+    const INT32 index = sex + faction * 2;
+    if (index < 0 || index >= 18)
+        return DEFAULT_CAST_CLIMAX;
+    const INT32 climax = *reinterpret_cast<const INT32 *>(tableField + index * 0x10);
+    return climax > 0 && climax < 64 ? climax : DEFAULT_CAST_CLIMAX;
+}
+
+void PlayHero(H3CombatManager *combat, INT32 side, INT32 group, INT32 first, INT32 last, INT32 delay, bool stand)
+{
+    for (INT32 frame = first; frame <= last; ++frame)
+    {
+        Field<INT32>(combat, cm::HERO_ANIM_GROUP + side * 4) = group;
+        Field<INT32>(combat, cm::HERO_ANIM_FRAME + side * 4) = frame;
+        Redraw(combat, 1, 0, 0, delay, 1, 1); // 0x5A0525: one redraw per hero frame
+    }
+    if (stand)
+    {
+        // 0x5A244B: back to group 0 frame 0
+        Field<INT32>(combat, cm::HERO_ANIM_GROUP + side * 4) = 0;
+        Field<INT32>(combat, cm::HERO_ANIM_FRAME + side * 4) = 0;
+        Redraw(combat, 1, 0, 0, 0, 1, 0);
+    }
+}
+
+// !!FU(MVB_HeroAnim):P(side)/(group)/(first frame)/(last frame)/(delay)/(stand after);
+//   battle hero DEF groups: 0 standing, 1 idle, 2 defeat, 3 victory, 4 casting a spell
+//   last frame 0 or -1 = the last frame of the group. stand after: 0/1 = back to standing (default), 2 = keep it.
+void __stdcall OnHeroAnim(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    const INT32 side = Arg(1);
+    if (!combat || animating || !CanAnimate(combat))
+        return;
+    H3LoadedDef *def = HeroDef(combat, side);
+    const INT32 group = Arg(2);
+    const INT32 frames = GroupFrames(def, group);
+    if (frames <= 0)
+        return;
+    AnimGuard guard;
+    const INT32 first = (std::max)(0, (std::min)(Arg(3), frames - 1));
+    const INT32 last = Arg(4) <= 0 || Arg(4) >= frames ? frames - 1 : (std::max)(first, Arg(4));
+    PlayHero(combat, side, group, first, last, OrDefault(Arg(5), DEFAULT_FRAME_DELAY), Arg(6) != 2);
+}
+
+// !!FU(MVB_HeroCast):P(side)/(part)/(delay);
+//   part 0 = the whole casting animation; 1 = up to the moment the spell leaves the hands (keeps that frame);
+//   2 = the rest, then standing. Put spell animations between part 1 and part 2, as the game does.
+void __stdcall OnHeroCast(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    const INT32 side = Arg(1);
+    if (!combat || animating || !CanAnimate(combat))
+        return;
+    H3LoadedDef *def = HeroDef(combat, side);
+    const INT32 frames = GroupFrames(def, HERO_GROUP_CAST);
+    if (frames <= 0)
+        return;
+    AnimGuard guard;
+    const INT32 climax = (std::min)(CastClimax(combat, side), frames);
+    const INT32 delay = OrDefault(Arg(3), DEFAULT_FRAME_DELAY);
+    switch (Arg(2))
+    {
+    case 1:
+        PlayHero(combat, side, HERO_GROUP_CAST, 0, climax - 1, delay, false);
+        break;
+    case 2:
+        PlayHero(combat, side, HERO_GROUP_CAST, (std::min)(climax, frames - 1), frames - 1, delay, true);
+        break;
+    default:
+        PlayHero(combat, side, HERO_GROUP_CAST, 0, frames - 1, delay, true);
+        break;
+    }
+}
+
+// !!FU(MVB_HeroInfo):P(side)/?(has hero)/?(cast frames)/?(cast climax)/?(group now)/?(frame now)/?(groups);
+void __stdcall OnHeroInfo(Era::TEvent *)
+{
+    H3CombatManager *combat = Combat();
+    const INT32 side = Arg(1);
+    H3LoadedDef *def = combat ? HeroDef(combat, side) : nullptr;
+    Era::x[2] = def ? 1 : 0;
+    Era::x[3] = GroupFrames(def, HERO_GROUP_CAST);
+    Era::x[4] = def ? CastClimax(combat, side) : 0;
+    Era::x[5] = def ? Field<INT32>(combat, cm::HERO_ANIM_GROUP + side * 4) : -1;
+    Era::x[6] = def ? Field<INT32>(combat, cm::HERO_ANIM_FRAME + side * 4) : -1;
+    Era::x[7] = def ? def->groupsCount : 0;
+}
+} // namespace
+
+void RegisterAnimations()
+{
+    Era::RegisterHandler(OnHexDefAdd, "MVB_HexDefAdd");
+    Era::RegisterHandler(OnHexDefAddV, "MVB_HexDefAddV");
+    Era::RegisterHandler(OnHexDefClear, "MVB_HexDefClear");
+    Era::RegisterHandler(OnHexDefPlay, "MVB_HexDefPlay");
+    Era::RegisterHandler(OnStackDefAdd, "MVB_StackDefAdd");
+    Era::RegisterHandler(OnStackDefAddSide, "MVB_StackDefAddSide");
+    Era::RegisterHandler(OnStackDefClear, "MVB_StackDefClear");
+    Era::RegisterHandler(OnStackDefPlay, "MVB_StackDefPlay");
+    Era::RegisterHandler(OnMissile, "MVB_Missile");
+    Era::RegisterHandler(OnMissileStack, "MVB_MissileStack");
+    Era::RegisterHandler(OnMissilePx, "MVB_MissilePx");
+    Era::RegisterHandler(OnMissileHexStack, "MVB_MissileHexStack");
+    Era::RegisterHandler(OnMissileStackHex, "MVB_MissileStackHex");
+    Era::RegisterHandler(OnMissileEnchanter, "MVB_MissileEnchanter");
+    Era::RegisterHandler(OnStackAnimAdd, "MVB_StackAnimAdd");
+    Era::RegisterHandler(OnStackAnimSet, "MVB_StackAnimSet");
+    Era::RegisterHandler(OnStackAnimAddSide, "MVB_StackAnimAddSide");
+    Era::RegisterHandler(OnStackAnimClear, "MVB_StackAnimClear");
+    Era::RegisterHandler(OnStackAnimPlay, "MVB_StackAnimPlay");
+    Era::RegisterHandler(OnHeroAnim, "MVB_HeroAnim");
+    Era::RegisterHandler(OnHeroCast, "MVB_HeroCast");
+    Era::RegisterHandler(OnHeroInfo, "MVB_HeroInfo");
+}
+
+void ResetAnimationQueues()
+{
+    hexQueue.clear();
+    stackDefQueue.clear();
+    stackAnimQueue.clear();
+}
+
+// Shared with MvExtras.cpp ---------------------------------------------------------------------------
+bool AnimationRunning()
+{
+    return animating;
+}
+
+void ShowError(const char *function, const char *what, const char *detail)
+{
+    Error(function, what, detail);
+}
+
+INT32 DefGroupFrames(const H3LoadedDef *def, INT32 group)
+{
+    return GroupFrames(def, group);
+}
+
+H3LoadedDef *LoadErmDef(const char *function, INT32 nameArg)
+{
+    return LoadDef(function, nameArg);
+}
+
+bool PlayStackGroup(H3CombatManager *combat, H3CombatCreature *stack, INT32 group, INT32 delay, bool sound)
+{
+    if (!combat || !stack || animating || !CanAnimate(combat) || !IsLive(stack))
+        return false;
+    const INT32 frames = GroupFrames(Field<H3LoadedDef *>(stack, st::DEF), group);
+    if (frames <= 0)
+        return false;
+    AnimGuard guard;
+    if (sound)
+        PlayStackSound(stack, group);
+    Field<INT32>(stack, st::ANIM) = group;
+    for (INT32 t = 0; t < frames; ++t)
+    {
+        Field<INT32>(stack, st::FRAME) = t;
+        Redraw(combat, 1, 0, 0, OrDefault(delay, DEFAULT_FRAME_DELAY), 1, 1);
+    }
+    Field<INT32>(stack, st::ANIM) = GROUP_STANDING;
+    Field<INT32>(stack, st::FRAME) = 0;
+    Redraw(combat, 1, 0, 0, 0, 1, 0);
+    return true;
+}
+
+bool PlayDefOnStacks(H3CombatManager *combat, H3LoadedDef *def, H3CombatCreature *const *stacks, INT32 count,
+                     INT32 position, INT32 delay, const char *sound)
+{
+    if (!combat || !def || !stacks || count <= 0 || animating || !CanAnimate(combat) || !(hookBits & HOOK_MAGIC_TYPE))
+        return false;
+    PlayDefOnStacksNow(combat, def, stacks, count, position, OrDefault(delay, DEFAULT_FRAME_DELAY), false, false,
+                       sound);
+    return true;
+}
+} // namespace mvb
