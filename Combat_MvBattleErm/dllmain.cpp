@@ -15,7 +15,7 @@ static _ERH_(OnAfterWog)
     mvb::InstallRuleHooks(_PI);
     mvb::InstallExtraHooks(_PI);
     mvb::InstallAbilityHooks(_PI);
-    mvb::InstallAiHooks(_PI);
+    // mvb::InstallAiHooks(_PI);  // 크래시 원인 확인을 위해 AI 훅만 임시 비활성화
 }
 
 static _ERH_(OnGameLeave)
