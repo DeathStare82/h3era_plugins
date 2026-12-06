@@ -58,7 +58,7 @@ constexpr UINT TURN_START_NEXT = 0x4653E2;
 constexpr UINT CAN_CAST = 0x4473E0;           // (stack, hex) -> BOOL8
 constexpr UINT RESURRECT_AMOUNT = 0x447050;   // (caster, corpse) -> creatures
 constexpr UINT CAN_RESURRECT_AT = 0x4470F0;   // (caster, hex) -> BOOL8: corpse hexes (cursor 0x4761D8)
-constexpr UINT CORPSE_AT = 0x5A3FD0;          // (combat, side, hex, 1 = creature) -> stack with dead creatures there
+constexpr UINT CORPSE_AT = 0x5A3FD0;          // (combat, side, hex, 1) -> stack with dead creatures there
 constexpr UINT SPELLS_ALLOWED = 0x41FA10;     // (combat, side, 0) -> BOOL8
 constexpr UINT CAST_SPELL = 0x5A0140;         // (combat, spell, hex, casterKind 1 = creature, -1, level, power)
 constexpr UINT SPELL_USEFUL = 0x4477A0;       // fastcall (spell, stack) -> BOOL8 (the Enchanters' test)
@@ -75,32 +75,6 @@ constexpr UINT ROUND = 0x13D6C;               // combat: round 0+
 constexpr UINT SPELL_CHARGES = 0xDC;          // stack (info.spellCharges): casts left
 constexpr UINT READY_SPELL = 0x4E0;           // stack: the Faerie Dragon's spell
 constexpr UINT HYPNOTIZED = 0x288;            // stack: duration of spell 60 (it then fights for the other side)
-constexpr UINT TOWN = 0x74;                   // stack (info.town)
-constexpr UINT LEVEL = 0x78;                  // stack (info.level, 0..6)
-constexpr UINT LIVING = 0x10;                 // creature flag "alive": living (not undead, elemental, golem...)
-constexpr UINT NO_BODY = 0x400000 | 0x800000 | 0x10000000; // summoned, cloned, sacrificed
-constexpr INT32 ARROW_TOWER = 149;
-
-// Shooters. Blocked by an enemy next to it (0x4691E0, asked by every "can shoot" place, 0x442610 and its copies,
-// unless the hero wears the Bow of the Sharpshooter); half damage over 10 hexes (0x4671E0: not Sharpshooters,
-// towers, Golden Bow) or across castle walls (0x4670F0: not Mages, Enchanters, Sharpshooters, towers). Area shots by
-// type at 0x43F729: Magogs' fireball (0x43F735), Liches' death cloud (0x43FB27, WoG: also Dracolich), else one
-// target (0x43FA31); the AI weighs area shots by the same types (0x41ED57) and counts who would be hit (0x41EF93).
-constexpr UINT ENEMY_NEXT_TO = 0x4691E0;      // (combat, stack, hex, flag) -> BOOL8
-constexpr UINT WALL_PENALTY = 0x4670F0;       // (combat, shooter, fromHex, toHex) -> BOOL8
-constexpr UINT RANGE_PENALTY = 0x4671E0;      // (combat, shooter, target) -> BOOL8
-constexpr UINT SHOT_KIND = 0x43F729;          // "mov eax,[esi+34h]; cmp eax,2Dh": esi shooter, edi target, ebx 0
-constexpr UINT SHOT_FIREBALL = 0x43F735;
-constexpr UINT SHOT_PHYSICAL = 0x43F870;      // the fireball's hits without its animation ([ebp-14h] = -1)
-constexpr UINT SHOT_SINGLE = 0x43FA31;
-constexpr UINT SHOT_DEATH_CLOUD = 0x43FB27;
-constexpr UINT AI_AREA_SHOT = 0x41ED57;       // "mov eax,[eax+34h]; cmp eax,2Dh": eax shooter
-constexpr UINT AI_AREA_SHOT_NEXT = 0x41ED6D;  // [ebp-0Dh] = 1 for an area shooter
-constexpr UINT AI_AREA_HIT = 0x41EF93;        // "mov eax,[edi+84h]": edi shooter, esi stack, [ebp-14h] centre hex
-constexpr UINT AI_AREA_HIT_YES = 0x41EFC4;
-constexpr UINT AI_AREA_HIT_NO = 0x41EFEF;
-constexpr UINT SECOND_HEX = 0x4463C0;         // (stack) -> its other hex
-constexpr UINT FIRE_IMMUNE = 0x4000;
 
 // Spell damage by creature type (0x44B180, fastcall damage, spell, type): Golems take less (32: 1/2, 33: 1/4,
 // 116: 15%, 117: 5%), elementals double from some spells. 0x5A7BF0 calls it for the real damage (WoG's MR
@@ -136,11 +110,8 @@ struct CasterSetting
 struct ResurrectSetting
 {
     INT32 on = -1;
-    INT32 hitPoints = 0; // per creature, 0 = 100
-    INT32 charges = 0;   // 0 = the Archangel's, -1 unlimited
-    INT32 target = 0;    // 0 living (as Archangels), 1 undead and non-living, 2 war machines, 3 own town, 4 the list
-    INT32 levelMax = 0;  // 1..: creature levels up to this one (as shown, 1..7), 0 = all
-    std::vector<INT32> units; // target 4
+    INT32 hitPoints = 0; // per creature, 0 unset (100)
+    INT32 charges = 0;   // 0 unset (the Archangel's), -1 unlimited
 };
 
 struct EnchanterSetting // always at expert level, so the spells are mass spells as the Enchanters' are
@@ -155,16 +126,6 @@ CasterSetting stackCaster[STACK_IDS];
 ResurrectSetting stackResurrect[STACK_IDS];
 EnchanterSetting stackEnchanter[STACK_IDS];
 INT32 stackSpellReduce[STACK_IDS]; // %, -1 unset
-enum Trait : INT32
-{
-    TRAIT_CLOSE_SHOT,
-    TRAIT_NO_RANGE_PENALTY,
-    TRAIT_NO_WALL_PENALTY,
-    TRAIT_AREA_SHOT, // 0 one target, 1 fire, 2 death cloud, 3 physical
-    TRAIT_COUNT
-};
-INT32 stackTrait[TRAIT_COUNT][STACK_IDS]; // -1 unset
-std::map<INT32, INT32> typeTrait[TRAIT_COUNT];
 std::map<INT32, CasterSetting> typeCaster;
 std::map<INT32, ResurrectSetting> typeResurrect;
 std::map<INT32, EnchanterSetting> typeEnchanter;
@@ -262,21 +223,27 @@ struct CasterNow
     std::vector<SpellChoice> spells;
 };
 
-// The stack's setting when it has one (on 1 or 0), else its creature type's: all values come from that one.
-template <typename T> const T *SettingFor(const T *stackSettings, const std::map<INT32, T> &typeSettings,
-                                          const H3CombatCreature *stack)
-{
-    const INT32 id = IdOf(stack);
-    if (id >= 0 && stackSettings[id].on >= 0)
-        return &stackSettings[id];
-    return TypeSetting(typeSettings, TypeOf(stack));
-}
-
 CasterNow CasterFor(const H3CombatCreature *stack)
 {
     CasterNow now{-1, 0, 0, 0, {}};
-    if (const CasterSetting *s = SettingFor(stackCaster, typeCaster, stack))
-        now = CasterNow{s->on, s->power, s->charges, s->level, s->spells};
+    const INT32 id = IdOf(stack);
+    const CasterSetting *own = id >= 0 ? &stackCaster[id] : nullptr;
+    const CasterSetting *type = TypeSetting(typeCaster, TypeOf(stack));
+    for (const CasterSetting *s : {own, type})
+    {
+        if (!s)
+            continue;
+        if (now.on < 0)
+            now.on = s->on;
+        if (!now.power)
+            now.power = s->power;
+        if (!now.charges)
+            now.charges = s->charges;
+        if (!now.level)
+            now.level = s->level;
+        if (now.spells.empty())
+            now.spells = s->spells;
+    }
     if (now.power <= 0)
         now.power = 5;
     if (now.level <= 0)
@@ -289,15 +256,26 @@ CasterNow CasterFor(const H3CombatCreature *stack)
 struct ResurrectNow
 {
     INT32 on;
-    INT32 hitPoints, charges, target, levelMax;
-    std::vector<INT32> units;
+    INT32 hitPoints, charges;
 };
 
 ResurrectNow ResurrectFor(const H3CombatCreature *stack)
 {
-    ResurrectNow now{-1, 0, 0, 0, 0, {}};
-    if (const ResurrectSetting *s = SettingFor(stackResurrect, typeResurrect, stack))
-        now = ResurrectNow{s->on, s->hitPoints, s->charges, s->target, s->levelMax, s->units};
+    ResurrectNow now{-1, 0, 0};
+    const INT32 id = IdOf(stack);
+    const ResurrectSetting *own = id >= 0 ? &stackResurrect[id] : nullptr;
+    const ResurrectSetting *type = TypeSetting(typeResurrect, TypeOf(stack));
+    for (const ResurrectSetting *s : {own, type})
+    {
+        if (!s)
+            continue;
+        if (now.on < 0)
+            now.on = s->on;
+        if (!now.hitPoints)
+            now.hitPoints = s->hitPoints;
+        if (!now.charges)
+            now.charges = s->charges;
+    }
     if (now.hitPoints <= 0)
         now.hitPoints = 100;
     return now;
@@ -313,8 +291,22 @@ struct EnchanterNow
 EnchanterNow EnchanterFor(const H3CombatCreature *stack)
 {
     EnchanterNow now{-1, 0, 0, {}};
-    if (const EnchanterSetting *s = SettingFor(stackEnchanter, typeEnchanter, stack))
-        now = EnchanterNow{s->on, s->power, s->interval, s->spells};
+    const INT32 id = IdOf(stack);
+    const EnchanterSetting *own = id >= 0 ? &stackEnchanter[id] : nullptr;
+    const EnchanterSetting *type = TypeSetting(typeEnchanter, TypeOf(stack));
+    for (const EnchanterSetting *s : {own, type})
+    {
+        if (!s)
+            continue;
+        if (now.on < 0)
+            now.on = s->on;
+        if (!now.power)
+            now.power = s->power;
+        if (!now.interval)
+            now.interval = s->interval;
+        if (now.spells.empty())
+            now.spells = s->spells;
+    }
     if (now.power <= 0)
         now.power = 3;
     if (now.interval <= 0)
@@ -327,8 +319,11 @@ EnchanterNow EnchanterFor(const H3CombatCreature *stack)
 template <typename T> INT32 OnSetting(const T *stackSettings, const std::map<INT32, T> &typeSettings,
                                       const H3CombatCreature *stack)
 {
-    const T *s = SettingFor(stackSettings, typeSettings, stack);
-    return s ? s->on : -1;
+    const INT32 id = IdOf(stack);
+    if (id >= 0 && stackSettings[id].on >= 0)
+        return stackSettings[id].on;
+    const T *type = TypeSetting(typeSettings, TypeOf(stack));
+    return type ? type->on : -1;
 }
 
 bool NativeFaerie(INT32 type)
@@ -634,110 +629,8 @@ int __stdcall HookTurnStartType(LoHook *, HookContext *c)
     return NO_EXEC_DEFAULT;
 }
 
-// Which dead (or partly dead) stacks this resurrector may bring back.
-bool MayResurrect(H3CombatManager *combat, H3CombatCreature *caster, H3CombatCreature *target,
-                  const ResurrectNow &setting)
-{
-    if (!target)
-        return false;
-    const UINT32 flags = Field<UINT32>(target, st::FLAGS);
-    const INT32 type = TypeOf(target);
-    if ((flags & NO_BODY) || type == ARROW_TOWER)
-        return false;
-    if (setting.levelMax > 0 && Field<INT32>(target, LEVEL) + 1 > setting.levelMax)
-        return false;
-    const bool warMachine = (flags & flag::SIEGE_WEAPON) != 0;
-    switch (setting.target)
-    {
-    case 1:
-        return !(flags & LIVING) && !warMachine;
-    case 2:
-        return warMachine;
-    case 3:
-        return !warMachine && Field<INT32>(target, TOWN) == Field<INT32>(caster, TOWN);
-    case 4:
-        return std::find(setting.units.begin(), setting.units.end(), type) != setting.units.end();
-    default:
-        // As the Archangels (0x5A3FD0, which also asks whether Resurrection can work on it).
-        return (flags & LIVING) && !warMachine;
-    }
-}
-
-HiHook *corpseAtHook = nullptr;
-
-// The game's own finder (with WoG's resistance rules), for the Archangels' kind.
-H3CombatCreature *GameCorpseAt(H3CombatManager *combat, INT32 side, INT32 hex)
-{
-    const UINT function = corpseAtHook ? corpseAtHook->GetDefaultFunc() : CORPSE_AT;
-    return THISCALL_4(H3CombatCreature *, function, combat, side, hex, 1);
-}
-
-// 0x5A3FD0 with the resurrector's choice of creatures: a stack with losses standing there, else the newest
-// body lying there whose other half has room (as the game checks, +0x3C: 0 the hex to the right, 1 to the left).
-H3CombatCreature *ResurrectTarget(H3CombatManager *combat, H3CombatCreature *caster, INT32 side, INT32 hex)
-{
-    if (!combat || hex < 0 || hex >= HEXES)
-        return nullptr;
-    const ResurrectNow setting = ResurrectFor(caster);
-    if (setting.target == 0)
-    {
-        H3CombatCreature *body = GameCorpseAt(combat, side, hex);
-        return MayResurrect(combat, caster, body, setting) ? body : nullptr;
-    }
-    const H3CombatSquare &square = Square(combat, hex);
-    if (square.stackSide >= 0)
-    {
-        H3CombatCreature *stack = StackById(combat, square.stackSide * SIDE_STACKS + square.stackIndex);
-        if (stack && square.stackSide == side &&
-            Field<INT32>(stack, st::COUNT) < Field<INT32>(stack, st::COUNT_AT_START) &&
-            MayResurrect(combat, caster, stack, setting))
-            return stack;
-        return nullptr;
-    }
-    if (square.obstacleBits & 0x2)
-        return nullptr;
-    for (INT32 i = (std::min)(square.deadStacksNumber, 14) - 1; i >= 0; --i)
-    {
-        if (square.deadStackSide[i] != side)
-            continue;
-        H3CombatCreature *body = StackById(combat, square.deadStackSide[i] * SIDE_STACKS + square.deadStackIndex[i]);
-        if (!MayResurrect(combat, caster, body, setting))
-            continue;
-        const INT32 part = square.belongsToAttacker[i];
-        const INT32 other = part == 0 ? hex + 1 : part == 1 ? hex - 1 : -1;
-        if (other >= 0 && other < HEXES)
-        {
-            const H3CombatSquare &next = Square(combat, other);
-            if (next.stackSide >= 0 || (next.obstacleBits & 0x2))
-                continue;
-        }
-        return body;
-    }
-    return nullptr;
-}
-
-H3CombatCreature *ActiveStack(H3CombatManager *combat)
-{
-    // 0x464F42: the side and index of the stack whose turn it is (0x132C0 is the side it fights for).
-    return StackById(combat, Field<INT32>(combat, 0x132B8) * SIDE_STACKS + Field<INT32>(combat, 0x132BC));
-}
-
-// Every creature use of 0x5A3FD0 (flag 1: can cast, cast, hint, AI) is about the stack whose turn it is.
-H3CombatCreature *__stdcall HookCorpseAt(HiHook *h, H3CombatManager *combat, INT32 side, INT32 hex, INT32 creature)
-{
-    if (creature == 1 && combat)
-    {
-        H3CombatCreature *caster = ActiveStack(combat);
-        if (caster && KindOf(caster) == KIND_ARCHANGEL)
-            return ResurrectTarget(combat, caster, side, hex);
-    }
-    return THISCALL_4(H3CombatCreature *, h->GetDefaultFunc(), combat, side, hex, creature);
-}
-
 INT32 ResurrectCount(H3CombatCreature *caster, H3CombatCreature *corpse)
 {
-    if (!MayResurrect(H3CombatManager::Get(), caster, corpse, ResurrectFor(caster)))
-        return 0;
     // 0x447050 for Archangels: the dead of that stack, at most hit points / its creature's hit points.
     const INT32 dead = Field<INT32>(corpse, st::COUNT_AT_START) - Field<INT32>(corpse, st::COUNT);
     const INT32 hitPoints = (std::max)(Field<INT32>(corpse, st::HIT_POINTS), 1);
@@ -766,141 +659,8 @@ INT32 __stdcall HookCanResurrectAt(HiHook *h, H3CombatCreature *caster, INT32 he
     const INT32 side = FightingSide(caster);
     if (!combat || Field<INT32>(caster, SPELL_CHARGES) <= 0 || !THISCALL_3(BOOL8, SPELLS_ALLOWED, combat, side, 0))
         return 0;
-    H3CombatCreature *corpse = ResurrectTarget(combat, caster, side, hex);
+    H3CombatCreature *corpse = THISCALL_4(H3CombatCreature *, CORPSE_AT, combat, side, hex, 1);
     return corpse && ResurrectCount(caster, corpse) > 0 ? 1 : 0;
-}
-
-// ------------------------------------------------------------------------------------------------
-// Shooters
-// ------------------------------------------------------------------------------------------------
-INT32 TraitSetting(Trait trait, const H3CombatCreature *stack)
-{
-    const INT32 id = IdOf(stack);
-    if (id >= 0 && stackTrait[trait][id] >= 0)
-        return stackTrait[trait][id];
-    const auto it = typeTrait[trait].find(TypeOf(stack));
-    return it == typeTrait[trait].end() ? -1 : it->second;
-}
-
-// What the game gives a creature type by itself.
-INT32 NativeTrait(Trait trait, INT32 type)
-{
-    switch (trait)
-    {
-    case TRAIT_NO_RANGE_PENALTY:
-        return type == 137 || type == ARROW_TOWER ? 1 : 0;
-    case TRAIT_NO_WALL_PENALTY:
-        return type == 34 || type == 35 || type == ENCHANTER || type == 137 || type == ARROW_TOWER ? 1 : 0;
-    case TRAIT_AREA_SHOT:
-        return type == 45 ? 1 : type == 64 || type == 65 || type == 196 ? 2 : 0;
-    default:
-        return 0;
-    }
-}
-
-INT32 TraitNow(Trait trait, const H3CombatCreature *stack)
-{
-    const INT32 setting = TraitSetting(trait, stack);
-    return setting >= 0 ? setting : NativeTrait(trait, TypeOf(stack));
-}
-
-// The game's own answer for a creature type that has the exemption by itself, without it.
-template <typename Call> BOOL8 WithoutOwnType(H3CombatCreature *stack, Call call)
-{
-    INT32 &type = Field<INT32>(stack, st::TYPE);
-    const INT32 saved = type;
-    type = 0; // 0x4670F0 and 0x4671E0 only compare the type with their list
-    const BOOL8 result = call();
-    type = saved;
-    return result;
-}
-
-INT32 __stdcall HookEnemyNextTo(HiHook *h, H3CombatManager *combat, H3CombatCreature *stack, INT32 hex, INT32 flag)
-{
-    if (stack && TraitSetting(TRAIT_CLOSE_SHOT, stack) == 1)
-        return 0; // shoots as with the Bow of the Sharpshooter
-    return THISCALL_4(BOOL8, h->GetDefaultFunc(), combat, stack, hex, flag) ? 1 : 0;
-}
-
-INT32 __stdcall HookRangePenalty(HiHook *h, H3CombatManager *combat, H3CombatCreature *shooter,
-                                 H3CombatCreature *target)
-{
-    const INT32 setting = shooter ? TraitSetting(TRAIT_NO_RANGE_PENALTY, shooter) : -1;
-    if (setting == 1)
-        return 0;
-    const auto original = [&] { return THISCALL_3(BOOL8, h->GetDefaultFunc(), combat, shooter, target); };
-    if (setting == 0 && NativeTrait(TRAIT_NO_RANGE_PENALTY, TypeOf(shooter)))
-        return WithoutOwnType(shooter, original) ? 1 : 0;
-    return original() ? 1 : 0;
-}
-
-INT32 __stdcall HookWallPenalty(HiHook *h, H3CombatManager *combat, H3CombatCreature *shooter, INT32 from,
-                                INT32 to)
-{
-    const INT32 setting = shooter ? TraitSetting(TRAIT_NO_WALL_PENALTY, shooter) : -1;
-    if (setting == 1)
-        return 0;
-    const auto original = [&] { return THISCALL_4(BOOL8, h->GetDefaultFunc(), combat, shooter, from, to); };
-    if (setting == 0 && NativeTrait(TRAIT_NO_WALL_PENALTY, TypeOf(shooter)))
-        return WithoutOwnType(shooter, original) ? 1 : 0;
-    return original() ? 1 : 0;
-}
-
-// The three kinds as Combat_SwitchingCreatureAction has them (it uses the same places of the game).
-int __stdcall HookShotKind(LoHook *, HookContext *c)
-{
-    H3CombatCreature *shooter = reinterpret_cast<H3CombatCreature *>(c->esi);
-    const INT32 setting = shooter ? TraitSetting(TRAIT_AREA_SHOT, shooter) : -1;
-    if (setting < 0)
-        return EXEC_DEFAULT;
-    c->eax = TypeOf(shooter); // what the skipped instruction loads
-    switch (setting)
-    {
-    case 1:
-        c->return_address = SHOT_FIREBALL;
-        break;
-    case 2:
-        c->return_address = SHOT_DEATH_CLOUD;
-        break;
-    case 3:
-        *reinterpret_cast<INT32 *>(c->ebp - 0x14) = -1; // no spell animation for the hit stacks
-        c->ebx = 0;
-        c->return_address = SHOT_PHYSICAL;
-        break;
-    default:
-        c->return_address = SHOT_SINGLE;
-        break;
-    }
-    return NO_EXEC_DEFAULT;
-}
-
-int __stdcall HookAiAreaShot(LoHook *, HookContext *c)
-{
-    H3CombatCreature *shooter = reinterpret_cast<H3CombatCreature *>(c->eax);
-    const INT32 setting = shooter ? TraitSetting(TRAIT_AREA_SHOT, shooter) : -1;
-    if (setting < 0)
-        return EXEC_DEFAULT;
-    *reinterpret_cast<UINT8 *>(c->ebp - 0xD) = setting > 0 ? 1 : 0;
-    c->eax = TypeOf(shooter);
-    c->return_address = AI_AREA_SHOT_NEXT;
-    return NO_EXEC_DEFAULT;
-}
-
-int __stdcall HookAiAreaHit(LoHook *, HookContext *c)
-{
-    H3CombatCreature *shooter = reinterpret_cast<H3CombatCreature *>(c->edi);
-    H3CombatCreature *stack = reinterpret_cast<H3CombatCreature *>(c->esi);
-    const INT32 setting = shooter ? TraitSetting(TRAIT_AREA_SHOT, shooter) : -1;
-    if (setting <= 0 || !stack)
-        return EXEC_DEFAULT;
-    const INT32 centre = *reinterpret_cast<INT32 *>(c->ebp - 0x14);
-    const UINT32 flags = Field<UINT32>(stack, st::FLAGS);
-    const bool atCentre = Field<INT32>(stack, st::POSITION) == centre ||
-                          ((flags & flag::DOUBLE_WIDE) && THISCALL_1(INT32, SECOND_HEX, stack) == centre);
-    const bool hit = atCentre || (setting == 1 && !(flags & FIRE_IMMUNE)) || (setting == 2 && (flags & LIVING)) ||
-                     setting == 3;
-    c->return_address = hit ? AI_AREA_HIT_YES : AI_AREA_HIT_NO;
-    return NO_EXEC_DEFAULT;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1090,147 +850,55 @@ void __stdcall OnSetCasterReady(Era::TEvent *)
         Field<INT32>(stack, READY_SPELL) = Era::x[2];
 }
 
-void ReadResurrectArgs(ResurrectSetting &s)
-{
-    s.on = Clamp(Era::x[2], -1, 1);
-    s.hitPoints = (std::max)(Era::x[3], 0);
-    s.charges = ChargesArg(Era::x[4]);
-    s.target = Clamp(Era::x[5], 0, 4);
-    s.levelMax = (std::max)(Era::x[6], 0);
-}
-
-std::vector<INT32> ArgUnits()
-{
-    // P(target)/(count 0..14)/(creature)/(creature)...
-    std::vector<INT32> units;
-    const INT32 count = Clamp(Era::x[2], 0, 14);
-    for (INT32 i = 0; i < count; ++i)
-        if (ValidType(Era::x[3 + i]))
-            units.push_back(Era::x[3 + i]);
-    return units;
-}
-
 // !!FU(MVB_SetResurrector):P(stack)/(1, 0, -1)/(hit points per creature, 0 = 100)/(casts, 0 = the Archangel's,
-//                          -1 = unlimited)/(whom: 0 living, 1 undead and non-living, 2 war machines, 3 own town,
-//                          4 the list of MVB_SetResurrectorUnits)/(up to this level, 0 = all);
+//                          -1 = unlimited);
 void __stdcall OnSetResurrector(Era::TEvent *)
 {
     const INT32 id = ArgId();
     if (id < 0)
         return;
     ResurrectSetting &s = stackResurrect[id];
-    ReadResurrectArgs(s);
+    s.on = Clamp(Era::x[2], -1, 1);
+    s.hitPoints = (std::max)(Era::x[3], 0);
+    s.charges = ChargesArg(Era::x[4]);
     ApplyCharges(id, s.charges, ARCHANGEL);
 }
 
-// !!FU(MVB_SetResurrectorUnits):P(stack)/(count 0..14)/(creature)/...;   for whom = 4
-void __stdcall OnSetResurrectorUnits(Era::TEvent *)
-{
-    const INT32 id = ArgId();
-    if (id >= 0)
-        stackResurrect[id].units = ArgUnits();
-}
-
-// !!FU(MVB_SetResurrectorUnitsType):P(creature)/(count 0..14)/(creature)/...;
-void __stdcall OnSetResurrectorUnitsType(Era::TEvent *)
-{
-    if (ValidType(Era::x[1]))
-        typeResurrect[Era::x[1]].units = ArgUnits();
-}
-
-// !!FU(MVB_GetResurrector):P(stack)/?(1 resurrects)/?(hit points per creature)/?(casts left)/?(whom)/?(level);
+// !!FU(MVB_GetResurrector):P(stack)/?(1 resurrects)/?(hit points per creature)/?(casts left);
 void __stdcall OnGetResurrector(Era::TEvent *)
 {
     H3CombatCreature *stack = ArgStack();
     if (!stack)
     {
-        Era::x[2] = Era::x[3] = Era::x[4] = Era::x[5] = Era::x[6] = 0;
+        Era::x[2] = Era::x[3] = Era::x[4] = 0;
         return;
     }
     const Kind kind = KindOf(stack);
-    const ResurrectNow now = ResurrectFor(stack);
     Era::x[2] = kind == KIND_ARCHANGEL || (kind == KIND_DEFAULT && TypeOf(stack) == ARCHANGEL) ? 1 : 0;
-    Era::x[3] = now.hitPoints;
+    Era::x[3] = ResurrectFor(stack).hitPoints;
     Era::x[4] = Field<INT32>(stack, SPELL_CHARGES);
-    Era::x[5] = now.target;
-    Era::x[6] = now.levelMax;
 }
 
-// !!FU(MVB_SetResurrectorType):P(creature)/(1, 0, -1)/(hit points)/(casts)/(whom)/(level);
+// !!FU(MVB_SetResurrectorType):P(creature)/(1, 0, -1)/(hit points)/(casts);
 void __stdcall OnSetResurrectorType(Era::TEvent *)
 {
-    if (ValidType(Era::x[1]))
-        ReadResurrectArgs(typeResurrect[Era::x[1]]);
+    const INT32 type = Era::x[1];
+    if (!ValidType(type))
+        return;
+    ResurrectSetting &s = typeResurrect[type];
+    s.on = Clamp(Era::x[2], -1, 1);
+    s.hitPoints = (std::max)(Era::x[3], 0);
+    s.charges = ChargesArg(Era::x[4]);
 }
 
-// !!FU(MVB_GetResurrectorType):P(creature)/?(setting)/?(hit points)/?(casts setting)/?(whom)/?(level);
+// !!FU(MVB_GetResurrectorType):P(creature)/?(setting)/?(hit points)/?(casts setting);
 void __stdcall OnGetResurrectorType(Era::TEvent *)
 {
     const ResurrectSetting *s = TypeSetting(typeResurrect, Era::x[1]);
     Era::x[2] = s ? s->on : -1;
     Era::x[3] = s && s->hitPoints ? s->hitPoints : 100;
     Era::x[4] = s ? s->charges : 0;
-    Era::x[5] = s ? s->target : 0;
-    Era::x[6] = s ? s->levelMax : 0;
 }
-
-// ---- shooter traits: Set (stack), Get (stack), SetType, GetType
-void SetTrait(Trait trait, INT32 high)
-{
-    const INT32 id = ArgId();
-    if (id >= 0)
-        stackTrait[trait][id] = Clamp(Era::x[2], -1, high);
-}
-
-void GetTrait(Trait trait)
-{
-    H3CombatCreature *stack = ArgStack();
-    const INT32 id = ArgId();
-    Era::x[2] = stack ? TraitNow(trait, stack) : 0;
-    Era::x[3] = id >= 0 ? stackTrait[trait][id] : -1;
-}
-
-void SetTraitType(Trait trait, INT32 high)
-{
-    const INT32 type = Era::x[1];
-    if (!ValidType(type))
-        return;
-    if (Era::x[2] < 0)
-        typeTrait[trait].erase(type);
-    else
-        typeTrait[trait][type] = Clamp(Era::x[2], 0, high);
-}
-
-void GetTraitType(Trait trait)
-{
-    const INT32 type = Era::x[1];
-    const auto it = typeTrait[trait].find(type);
-    Era::x[3] = it == typeTrait[trait].end() ? -1 : it->second;
-    Era::x[2] = Era::x[3] >= 0 ? Era::x[3] : ValidType(type) ? NativeTrait(trait, type) : 0;
-}
-
-// !!FU(MVB_SetCloseShot):P(stack)/(1 shoots with enemies next to it, 0 no, -1 as the creature type);
-// !!FU(MVB_GetCloseShot):P(stack)/?(1 has it)/?(stack setting, -1 none);
-// !!FU(MVB_SetCloseShotType):P(creature)/(1, 0, -1 = as the game);  !!FU(MVB_GetCloseShotType):P(creature)/?/?;
-void __stdcall OnSetCloseShot(Era::TEvent *) { SetTrait(TRAIT_CLOSE_SHOT, 1); }
-void __stdcall OnGetCloseShot(Era::TEvent *) { GetTrait(TRAIT_CLOSE_SHOT); }
-void __stdcall OnSetCloseShotType(Era::TEvent *) { SetTraitType(TRAIT_CLOSE_SHOT, 1); }
-void __stdcall OnGetCloseShotType(Era::TEvent *) { GetTraitType(TRAIT_CLOSE_SHOT); }
-// !!FU(MVB_SetNoRangePenalty) ... the same with "no half damage over 10 hexes"
-void __stdcall OnSetNoRangePenalty(Era::TEvent *) { SetTrait(TRAIT_NO_RANGE_PENALTY, 1); }
-void __stdcall OnGetNoRangePenalty(Era::TEvent *) { GetTrait(TRAIT_NO_RANGE_PENALTY); }
-void __stdcall OnSetNoRangePenaltyType(Era::TEvent *) { SetTraitType(TRAIT_NO_RANGE_PENALTY, 1); }
-void __stdcall OnGetNoRangePenaltyType(Era::TEvent *) { GetTraitType(TRAIT_NO_RANGE_PENALTY); }
-// !!FU(MVB_SetNoWallPenalty) ... "no half damage across castle walls"
-void __stdcall OnSetNoWallPenalty(Era::TEvent *) { SetTrait(TRAIT_NO_WALL_PENALTY, 1); }
-void __stdcall OnGetNoWallPenalty(Era::TEvent *) { GetTrait(TRAIT_NO_WALL_PENALTY); }
-void __stdcall OnSetNoWallPenaltyType(Era::TEvent *) { SetTraitType(TRAIT_NO_WALL_PENALTY, 1); }
-void __stdcall OnGetNoWallPenaltyType(Era::TEvent *) { GetTraitType(TRAIT_NO_WALL_PENALTY); }
-// !!FU(MVB_SetAreaShot):P(stack)/(0 one target, 1 fire, 2 death cloud, 3 physical, -1 as the creature type);
-void __stdcall OnSetAreaShot(Era::TEvent *) { SetTrait(TRAIT_AREA_SHOT, 3); }
-void __stdcall OnGetAreaShot(Era::TEvent *) { GetTrait(TRAIT_AREA_SHOT); }
-void __stdcall OnSetAreaShotType(Era::TEvent *) { SetTraitType(TRAIT_AREA_SHOT, 3); }
-void __stdcall OnGetAreaShotType(Era::TEvent *) { GetTraitType(TRAIT_AREA_SHOT); }
 
 // !!FU(MVB_SetEnchanter):P(stack)/(1, 0, -1)/(power = duration, 0 = 3)/(every n rounds, 0 = 3);
 void __stdcall OnSetEnchanter(Era::TEvent *)
@@ -1349,8 +1017,6 @@ void ResetStacks()
         stackResurrect[i] = ResurrectSetting();
         stackEnchanter[i] = EnchanterSetting();
         stackSpellReduce[i] = -1;
-        for (INT32 t = 0; t < TRAIT_COUNT; ++t)
-            stackTrait[t][i] = -1;
         chargesReady[i] = false;
         enchantCounter[i] = 0;
         enchantRound[i] = -1;
@@ -1376,8 +1042,6 @@ void ResetAbilityGame()
     typeResurrect.clear();
     typeEnchanter.clear();
     typeSpellReduce.clear();
-    for (auto &types : typeTrait)
-        types.clear();
 }
 
 void RegisterAbilities()
@@ -1394,24 +1058,6 @@ void RegisterAbilities()
     Era::RegisterHandler(OnGetResurrector, "MVB_GetResurrector");
     Era::RegisterHandler(OnSetResurrectorType, "MVB_SetResurrectorType");
     Era::RegisterHandler(OnGetResurrectorType, "MVB_GetResurrectorType");
-    Era::RegisterHandler(OnSetResurrectorUnits, "MVB_SetResurrectorUnits");
-    Era::RegisterHandler(OnSetResurrectorUnitsType, "MVB_SetResurrectorUnitsType");
-    Era::RegisterHandler(OnSetCloseShot, "MVB_SetCloseShot");
-    Era::RegisterHandler(OnGetCloseShot, "MVB_GetCloseShot");
-    Era::RegisterHandler(OnSetCloseShotType, "MVB_SetCloseShotType");
-    Era::RegisterHandler(OnGetCloseShotType, "MVB_GetCloseShotType");
-    Era::RegisterHandler(OnSetNoRangePenalty, "MVB_SetNoRangePenalty");
-    Era::RegisterHandler(OnGetNoRangePenalty, "MVB_GetNoRangePenalty");
-    Era::RegisterHandler(OnSetNoRangePenaltyType, "MVB_SetNoRangePenaltyType");
-    Era::RegisterHandler(OnGetNoRangePenaltyType, "MVB_GetNoRangePenaltyType");
-    Era::RegisterHandler(OnSetNoWallPenalty, "MVB_SetNoWallPenalty");
-    Era::RegisterHandler(OnGetNoWallPenalty, "MVB_GetNoWallPenalty");
-    Era::RegisterHandler(OnSetNoWallPenaltyType, "MVB_SetNoWallPenaltyType");
-    Era::RegisterHandler(OnGetNoWallPenaltyType, "MVB_GetNoWallPenaltyType");
-    Era::RegisterHandler(OnSetAreaShot, "MVB_SetAreaShot");
-    Era::RegisterHandler(OnGetAreaShot, "MVB_GetAreaShot");
-    Era::RegisterHandler(OnSetAreaShotType, "MVB_SetAreaShotType");
-    Era::RegisterHandler(OnGetAreaShotType, "MVB_GetAreaShotType");
     Era::RegisterHandler(OnSetEnchanter, "MVB_SetEnchanter");
     Era::RegisterHandler(OnGetEnchanter, "MVB_GetEnchanter");
     Era::RegisterHandler(OnSetEnchanterType, "MVB_SetEnchanterType");
@@ -1450,36 +1096,14 @@ void InstallAbilityHooks(PatcherInstance *pi)
     // Turn start: the Faerie Dragon's new spell, the Enchanters' mass spell, casts for the battle.
     if (CodeMatches(TURN_START_TYPE, "8B 43 34 83 E8 3D") && pi->WriteLoHook(TURN_START_TYPE, HookTurnStartType))
         hookBits |= HOOK_ABILITY_TURN;
-    // Archangel: hit points per creature, whom (the body finder), and the AI's resurrection plan.
+    // Archangel: hit points per creature and the AI's resurrection plan.
     if (spliceable(RESURRECT_AMOUNT, "55 8B EC 83 EC 08") && spliceable(CAN_RESURRECT_AT, "55 8B EC 83 EC 08") &&
-        spliceable(CORPSE_AT, "55 8B EC 51 8B 45 0C") && CodeMatches(CAST_HIT_POINTS, "8D 04 80 8D 04 80 C1 E0 02") &&
-        CodeMatches(AI_RESURRECT_TYPE, "8B 47 34 89 75 F0"))
+        CodeMatches(CAST_HIT_POINTS, "8D 04 80 8D 04 80 C1 E0 02") && CodeMatches(AI_RESURRECT_TYPE, "8B 47 34 89 75 F0"))
     {
         if (pi->WriteHiHook(RESURRECT_AMOUNT, SPLICE_, THISCALL_, HookResurrectAmount) &&
             pi->WriteHiHook(CAN_RESURRECT_AT, SPLICE_, THISCALL_, HookCanResurrectAt) &&
-            (corpseAtHook = pi->WriteHiHook(CORPSE_AT, SPLICE_, THISCALL_, HookCorpseAt)) != nullptr &&
             pi->WriteLoHook(CAST_HIT_POINTS, HookCastHitPoints) && pi->WriteLoHook(AI_RESURRECT_TYPE, HookAiResurrectType))
             hookBits |= HOOK_RESURRECTOR;
-    }
-    // Shooters. Places another plugin hooked first (a jump there) are shared: patcher_x86 chains its hooks.
-    const auto hookable = [](UINT address, const char *original) {
-        return CodeMatches(address, original) || ByteAt(address) == 0xE9;
-    };
-    if (spliceable(ENEMY_NEXT_TO, "55 8B EC 51 8B 45 0C") &&
-        pi->WriteHiHook(ENEMY_NEXT_TO, SPLICE_, THISCALL_, HookEnemyNextTo))
-        hookBits |= HOOK_CLOSE_SHOT;
-    if (spliceable(RANGE_PENALTY, "55 8B EC 51 53 56") &&
-        pi->WriteHiHook(RANGE_PENALTY, SPLICE_, THISCALL_, HookRangePenalty))
-        hookBits |= HOOK_NO_RANGE_PENALTY;
-    if (spliceable(WALL_PENALTY, "55 8B EC 8B 45 08") &&
-        pi->WriteHiHook(WALL_PENALTY, SPLICE_, THISCALL_, HookWallPenalty))
-        hookBits |= HOOK_NO_WALL_PENALTY;
-    if (hookable(SHOT_KIND, "8B 46 34 83 F8 2D") && hookable(AI_AREA_SHOT, "8B 40 34 83 F8 2D") &&
-        hookable(AI_AREA_HIT, "8B 87 84 00 00 00"))
-    {
-        if (pi->WriteLoHook(SHOT_KIND, HookShotKind) && pi->WriteLoHook(AI_AREA_SHOT, HookAiAreaShot) &&
-            pi->WriteLoHook(AI_AREA_HIT, HookAiAreaHit))
-            hookBits |= HOOK_AREA_SHOT;
     }
     // Golems.
     if (spliceable(SPELL_DAMAGE_TYPE, "55 8B EC 8B 45 08") && CodeMatches(SPELL_DAMAGE_TARGET, "8B 4F 34 8B D6 51 8B C8") &&

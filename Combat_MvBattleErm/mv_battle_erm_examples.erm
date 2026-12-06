@@ -5,10 +5,10 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 12, hooks 16777215, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
+;   Expected: version 11, hooks 1048575, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
-!!IF:M^MV_BattleErm: version %y1, hooks %y2 (16777215 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (1048575 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
 
 ; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
 ;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
@@ -167,18 +167,3 @@ ZVSE2
 *!BU:Ey2/?y3;
 *!FU&y3<0:E;
 *!FU(MVB_MissileHexStack):P^MyFireball.def^/5/y3/30/25/1/0/-120;
-
-; Example 21 (off): resurrection targets (v12).
-;   153 repairs war machines (whom 2): 300 hit points per creature, twice per battle. The AI uses it too.
-;   154 raises undead and non-living creatures (whom 1) of level 5 or lower.
-*?FU(OnBeforeBattleUniversal);
-*!FU(MVB_SetResurrectorType):P153/1/300/2/2;
-*!FU(MVB_SetResurrectorType):P154/1/0/0/1/5;
-
-; Example 22 (off): shooter abilities (v12). 155 shoots with enemies next to it, without range or wall
-;   penalties, and its shots are death clouds.
-*?FU(OnBeforeBattleUniversal);
-*!FU(MVB_SetCloseShotType):P155/1;
-*!FU(MVB_SetNoRangePenaltyType):P155/1;
-*!FU(MVB_SetNoWallPenaltyType):P155/1;
-*!FU(MVB_SetAreaShotType):P155/2;

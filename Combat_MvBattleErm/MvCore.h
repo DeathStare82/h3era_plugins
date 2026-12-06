@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 12;
+constexpr INT32 PLUGIN_VERSION = 11;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -205,11 +205,7 @@ enum HookBit : UINT
     HOOK_ABILITY_TURN = 1 << 17,    // turn start: Faerie Dragon spell, Enchanter mass spell
     HOOK_RESURRECTOR = 1 << 18,     // Archangel-like resurrection
     HOOK_SPELL_REDUCE = 1 << 19,    // Golem-like spell damage
-    HOOK_CLOSE_SHOT = 1 << 20,      // shooting with enemies next to it
-    HOOK_NO_RANGE_PENALTY = 1 << 21,
-    HOOK_NO_WALL_PENALTY = 1 << 22,
-    HOOK_AREA_SHOT = 1 << 23,       // fire / death cloud / physical area shots
-    HOOK_ALL = (1 << 24) - 1,
+    HOOK_ALL = (1 << 20) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
