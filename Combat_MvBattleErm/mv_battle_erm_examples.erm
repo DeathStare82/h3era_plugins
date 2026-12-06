@@ -5,10 +5,10 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 13, hooks 67108863, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
+;   Expected: version 12, hooks 16777215, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
-!!IF:M^MV_BattleErm: version %y1, hooks %y2 (67108863 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (16777215 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
 
 ; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
 ;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
@@ -182,18 +182,3 @@ ZVSE2
 *!FU(MVB_SetNoRangePenaltyType):P155/1;
 *!FU(MVB_SetNoWallPenaltyType):P155/1;
 *!FU(MVB_SetAreaShotType):P155/2;
-
-; Example 23 (off): creature 156 shoots the Enchanters' ray of light instead of its own missile (v13).
-;   The second line draws one more ray from the first stack of side 0 to the first stack of side 1.
-*?FU(OnBeforeBattleUniversal);
-*!FU(MVB_SetEnchanterMissileType):P156/1;
-*?FU(OnBattlefieldVisible);
-*!FU(MVB_MissileEnchanter):P0/21;
-
-; Example 24 (off): resurrection with fewer hit points than one creature has (v13). It is on by default;
-;   this keeps it for heroes' spells (Resurrection, Animate Dead, Sacrifice) and turns it off for
-;   Archangels and stacks given their ability, then shows both settings.
-*?FU(OnBeforeBattleUniversal);
-*!FU(MVB_SetPartialResurrect):P1/0;
-*!FU(MVB_GetPartialResurrect):P?y1/?y2;
-*!IF:M^partial resurrection: spells %y1, creatures %y2^;

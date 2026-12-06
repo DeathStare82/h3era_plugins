@@ -614,60 +614,6 @@ void __stdcall OnMissileStackHex(Era::TEvent *)
                HexCenterY(combat, to) + Arg(9), Arg(4), Arg(5), Arg(6), angleCreature, Arg(10));
 }
 
-// !!FU(MVB_MissileEnchanter):P(from)/(to)/(mode)/(from dy)/(to dy)/^sound^;
-//   the Enchanters' ray of light (0x5A00F0: 0x467990 with the DEFs c20spx0..4 chosen by angle, at the game's speed).
-//   mode 0 stack -> stack (as an Enchanter's shot: from where its arrow starts to the middle of the target's body),
-//   1 stack -> hex, 2 hex -> stack, 3 hex -> hex.
-void __stdcall OnMissileEnchanter(Era::TEvent *)
-{
-    const char *const name = "MVB_MissileEnchanter";
-    H3CombatManager *combat = Combat();
-    if (!combat)
-        return;
-    const INT32 mode = Arg(3);
-    if (mode < 0 || mode > 3)
-    {
-        Error(name, "mode must be 0..3");
-        return;
-    }
-    const bool fromStack = mode == 0 || mode == 1;
-    const bool toStack = mode == 0 || mode == 2;
-    INT32 x[2] = {0, 0};
-    INT32 y[2] = {0, 0};
-    for (INT32 end = 0; end < 2; ++end)
-    {
-        const INT32 value = Arg(1 + end);
-        if (end == 0 ? fromStack : toStack)
-        {
-            H3CombatCreature *stack = LiveStack(combat, value);
-            if (!stack)
-                return;
-            if (end == 0)
-                ShooterOrigin(combat, stack, x[0], y[0]);
-            else
-            {
-                x[1] = stack->GetX();
-                y[1] = stack->GetY();
-            }
-        }
-        else
-        {
-            if (value < 0 || value >= HEXES)
-            {
-                Error(name, "hex must be 0..186");
-                return;
-            }
-            x[end] = HexCenterX(combat, value);
-            y[end] = HexCenterY(combat, value);
-        }
-    }
-    if (animating || !CanAnimate(combat))
-        return;
-    AnimGuard guard;
-    PlaySoundName(ErmString(Arg(6)));
-    THISCALL_8(void, 0x467990, combat, x[0], y[0] + Arg(4), x[1], y[1] + Arg(5), 5, 0x642210, 0x6421FC);
-}
-
 // !!FU(MVB_MissilePx):P^def^/(x1)/(y1)/(x2)/(y2)/(speed)/(delay)/(mode)/(angle creature)/^sound^;
 //   battlefield pixels: (0,0) = top left corner of the combat window, wherever HD mod puts it
 void __stdcall OnMissilePx(Era::TEvent *)
@@ -927,7 +873,6 @@ void RegisterAnimations()
     Era::RegisterHandler(OnMissilePx, "MVB_MissilePx");
     Era::RegisterHandler(OnMissileHexStack, "MVB_MissileHexStack");
     Era::RegisterHandler(OnMissileStackHex, "MVB_MissileStackHex");
-    Era::RegisterHandler(OnMissileEnchanter, "MVB_MissileEnchanter");
     Era::RegisterHandler(OnStackAnimAdd, "MVB_StackAnimAdd");
     Era::RegisterHandler(OnStackAnimSet, "MVB_StackAnimSet");
     Era::RegisterHandler(OnStackAnimAddSide, "MVB_StackAnimAddSide");

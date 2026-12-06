@@ -101,24 +101,6 @@ constexpr UINT AI_AREA_HIT_YES = 0x41EFC4;
 constexpr UINT AI_AREA_HIT_NO = 0x41EFEF;
 constexpr UINT SECOND_HEX = 0x4463C0;         // (stack) -> its other hex
 constexpr UINT FIRE_IMMUNE = 0x4000;
-// The flight of a shot (0x43EFE0): Enchanters (type 136) draw their ray of light (0x5A00F0 -> 0x467990 with the DEFs
-// c20spx0..4 chosen by angle) and the flight ends there; other shooters fly a straight ray (flag 0x800, Titans) or
-// their missile DEF (stack+0x168, 0x43F2F6).
-constexpr UINT SHOT_FLIGHT_TYPE = 0x43F205;   // "mov ecx,[ebx+34h]; mov [ebp-10h],eax": ebx shooter, [ebp+8] target
-constexpr UINT SHOT_FLIGHT_ENCHANTER = 0x43F213;
-constexpr UINT SHOT_FLIGHT_OTHERS = 0x43F23D;
-constexpr UINT SHOT_FLIGHT_END = 0x43F22A;    // the function's own way out (after the Enchanters' ray)
-constexpr UINT MISSILE_DEF = 0x168;           // stack: its loaded missile DEF
-constexpr UINT SHOOTS_RAY = 0x800;
-
-// Resurrection and Animate Dead (and Sacrifice, whose target is looked for as Resurrection's, 0x5A3FD0) are refused
-// by 0x5A83A0 when their hit points are fewer than one creature of the target has (0x5A881C), and the Archangels
-// count whole creatures only (0x447050). The raising itself (0x5A7870) already works with parts: the top creature
-// comes back with the hit points that are left over.
-constexpr UINT RAISE_CHECK = 0x5A881C;        // "cmp [edi+0C0h],esi; jle 5A88A2": edi target, esi hit points
-constexpr UINT RAISE_CHECK_OK = 0x5A88A2;
-constexpr UINT RAISE_CHECK_NO = 0x5A8824;     // "not on this one" (fld 0, return)
-constexpr UINT RAISE_BY_CREATURE = 0x1C;      // [ebp+1Ch] in 0x5A83A0: 1 = a creature casts (the one whose turn it is)
 
 // Spell damage by creature type (0x44B180, fastcall damage, spell, type): Golems take less (32: 1/2, 33: 1/4,
 // 116: 15%, 117: 5%), elementals double from some spells. 0x5A7BF0 calls it for the real damage (WoG's MR
@@ -179,7 +161,6 @@ enum Trait : INT32
     TRAIT_NO_RANGE_PENALTY,
     TRAIT_NO_WALL_PENALTY,
     TRAIT_AREA_SHOT, // 0 one target, 1 fire, 2 death cloud, 3 physical
-    TRAIT_ENCHANTER_MISSILE,
     TRAIT_COUNT
 };
 INT32 stackTrait[TRAIT_COUNT][STACK_IDS]; // -1 unset
@@ -193,8 +174,6 @@ bool chargesReady[STACK_IDS];  // casts set for this battle
 INT32 enchantCounter[STACK_IDS]; // rounds counted since the last mass spell
 INT32 enchantRound[STACK_IDS];   // last round counted (-1 none)
 std::vector<H3CombatCreature *> spellDamageStacks; // 0x5A7BF0 can be nested by WoG's MR triggers
-bool partialSpells = true;    // heroes' Resurrection, Animate Dead, Sacrifice
-bool partialCreatures = true; // Archangels and stacks given their ability
 
 INT32 Clamp(INT32 value, INT32 low, INT32 high)
 {
@@ -755,30 +734,15 @@ H3CombatCreature *__stdcall HookCorpseAt(HiHook *h, H3CombatManager *combat, INT
     return THISCALL_4(H3CombatCreature *, h->GetDefaultFunc(), combat, side, hex, creature);
 }
 
-// Creatures that heal hit points bring back to a stack. Whole creatures only: the dead, at most heal / hit points of
-// one (0x447050). With parts: as 0x5A7870 raises (its hit points left + heal, rounded up to creatures, at most as many
-// as at the start), and at least 1 when it only heals the wounded top creature, so that it can still be cast.
-INT32 RaisedCount(const H3CombatCreature *corpse, INT64 heal, bool partial)
-{
-    const INT32 count = (std::max)(Field<INT32>(corpse, st::COUNT), 0);
-    const INT32 start = Field<INT32>(corpse, st::COUNT_AT_START);
-    const INT32 dead = start - count;
-    const INT32 hitPoints = (std::max)(Field<INT32>(corpse, st::HIT_POINTS), 1);
-    if (dead <= 0 || heal <= 0)
-        return 0;
-    if (!partial)
-        return INT32((std::min)(INT64(dead), heal / hitPoints));
-    const INT64 now = count > 0 ? INT64(count) * hitPoints - Field<INT32>(corpse, st::HEALTH_LOST) : 0;
-    const INT64 after = (std::min)((now + heal + hitPoints - 1) / hitPoints, INT64(start));
-    return INT32((std::max)(after - count, INT64(1)));
-}
-
 INT32 ResurrectCount(H3CombatCreature *caster, H3CombatCreature *corpse)
 {
     if (!MayResurrect(H3CombatManager::Get(), caster, corpse, ResurrectFor(caster)))
         return 0;
-    const INT64 heal = INT64(Field<INT32>(caster, st::COUNT)) * ResurrectFor(caster).hitPoints;
-    return RaisedCount(corpse, heal, partialCreatures);
+    // 0x447050 for Archangels: the dead of that stack, at most hit points / its creature's hit points.
+    const INT32 dead = Field<INT32>(corpse, st::COUNT_AT_START) - Field<INT32>(corpse, st::COUNT);
+    const INT32 hitPoints = (std::max)(Field<INT32>(corpse, st::HIT_POINTS), 1);
+    const INT64 total = INT64(Field<INT32>(caster, st::COUNT)) * ResurrectFor(caster).hitPoints;
+    return INT32((std::min)(INT64(dead), total / hitPoints));
 }
 
 INT32 __stdcall HookResurrectAmount(HiHook *h, H3CombatCreature *caster, H3CombatCreature *corpse)
@@ -788,31 +752,7 @@ INT32 __stdcall HookResurrectAmount(HiHook *h, H3CombatCreature *caster, H3Comba
         return ResurrectCount(caster, corpse);
     if (kind == KIND_BLOCKED && TypeOf(caster) == ARCHANGEL)
         return 0;
-    const INT32 count = THISCALL_2(INT32, h->GetDefaultFunc(), caster, corpse);
-    // The game's Archangels (WoG's Supreme Archangels are asked as type 13 too): 100 hit points per angel (0x4482D3).
-    if (count <= 0 && partialCreatures && caster && corpse && TypeOf(caster) == ARCHANGEL)
-        return RaisedCount(corpse, INT64(Field<INT32>(caster, st::COUNT)) * 100, true);
-    return count;
-}
-
-// 0x5A83A0 for Resurrection and Animate Dead (heroes, and creatures with flag 1): may it be cast on this stack?
-int __stdcall HookRaiseCheck(LoHook *, HookContext *c)
-{
-    const H3CombatCreature *target = reinterpret_cast<const H3CombatCreature *>(c->edi);
-    const bool byCreature = *reinterpret_cast<const INT32 *>(c->ebp + RAISE_BY_CREATURE) == 1;
-    INT64 heal = INT32(c->esi);
-    if (byCreature)
-    {
-        // The game counts 100 per Archangel, else 50; a stack given the ability counts its own hit points.
-        H3CombatManager *combat = H3CombatManager::Get();
-        H3CombatCreature *caster = combat ? ActiveStack(combat) : nullptr;
-        if (caster && KindOf(caster) == KIND_ARCHANGEL)
-            heal = INT64(Field<INT32>(caster, st::COUNT)) * ResurrectFor(caster).hitPoints;
-    }
-    const bool partial = byCreature ? partialCreatures : partialSpells;
-    const bool ok = partial ? heal > 0 : Field<INT32>(target, st::HIT_POINTS) <= heal;
-    c->return_address = ok ? RAISE_CHECK_OK : RAISE_CHECK_NO;
-    return NO_EXEC_DEFAULT;
+    return THISCALL_2(INT32, h->GetDefaultFunc(), caster, corpse);
 }
 
 INT32 __stdcall HookCanResurrectAt(HiHook *h, H3CombatCreature *caster, INT32 hex)
@@ -853,8 +793,6 @@ INT32 NativeTrait(Trait trait, INT32 type)
         return type == 34 || type == 35 || type == ENCHANTER || type == 137 || type == ARROW_TOWER ? 1 : 0;
     case TRAIT_AREA_SHOT:
         return type == 45 ? 1 : type == 64 || type == 65 || type == 196 ? 2 : 0;
-    case TRAIT_ENCHANTER_MISSILE:
-        return type == ENCHANTER ? 1 : 0;
     default:
         return 0;
     }
@@ -962,23 +900,6 @@ int __stdcall HookAiAreaHit(LoHook *, HookContext *c)
     const bool hit = atCentre || (setting == 1 && !(flags & FIRE_IMMUNE)) || (setting == 2 && (flags & LIVING)) ||
                      setting == 3;
     c->return_address = hit ? AI_AREA_HIT_YES : AI_AREA_HIT_NO;
-    return NO_EXEC_DEFAULT;
-}
-
-int __stdcall HookShotFlight(LoHook *, HookContext *c)
-{
-    H3CombatCreature *shooter = reinterpret_cast<H3CombatCreature *>(c->ebx);
-    const INT32 setting = shooter ? TraitSetting(TRAIT_ENCHANTER_MISSILE, shooter) : -1;
-    if (setting < 0 || setting == NativeTrait(TRAIT_ENCHANTER_MISSILE, TypeOf(shooter)))
-        return EXEC_DEFAULT;
-    *reinterpret_cast<INT32 *>(c->ebp - 0x10) = c->eax; // what the skipped instructions do
-    c->ecx = TypeOf(shooter);
-    if (setting == 1)
-        c->return_address = SHOT_FLIGHT_ENCHANTER;
-    else if ((Field<UINT32>(shooter, st::FLAGS) & SHOOTS_RAY) || Field<void *>(shooter, MISSILE_DEF))
-        c->return_address = SHOT_FLIGHT_OTHERS;
-    else
-        c->return_address = SHOT_FLIGHT_END; // an Enchanter has no missile DEF of its own: no flight shown
     return NO_EXEC_DEFAULT;
 }
 
@@ -1310,27 +1231,6 @@ void __stdcall OnSetAreaShot(Era::TEvent *) { SetTrait(TRAIT_AREA_SHOT, 3); }
 void __stdcall OnGetAreaShot(Era::TEvent *) { GetTrait(TRAIT_AREA_SHOT); }
 void __stdcall OnSetAreaShotType(Era::TEvent *) { SetTraitType(TRAIT_AREA_SHOT, 3); }
 void __stdcall OnGetAreaShotType(Era::TEvent *) { GetTraitType(TRAIT_AREA_SHOT); }
-// !!FU(MVB_SetEnchanterMissile):P(stack)/(1 the Enchanters' ray of light, 0 its own missile, -1 as the creature type);
-void __stdcall OnSetEnchanterMissile(Era::TEvent *) { SetTrait(TRAIT_ENCHANTER_MISSILE, 1); }
-void __stdcall OnGetEnchanterMissile(Era::TEvent *) { GetTrait(TRAIT_ENCHANTER_MISSILE); }
-void __stdcall OnSetEnchanterMissileType(Era::TEvent *) { SetTraitType(TRAIT_ENCHANTER_MISSILE, 1); }
-void __stdcall OnGetEnchanterMissileType(Era::TEvent *) { GetTraitType(TRAIT_ENCHANTER_MISSILE); }
-
-// !!FU(MVB_SetPartialResurrect):P(spells 1 on, 0 off, -1 unchanged)/(creatures 1, 0, -1);
-// !!FU(MVB_GetPartialResurrect):P?(spells)/?(creatures);
-void __stdcall OnSetPartialResurrect(Era::TEvent *)
-{
-    if (Era::x[1] >= 0)
-        partialSpells = Era::x[1] != 0;
-    if (Era::x[2] >= 0)
-        partialCreatures = Era::x[2] != 0;
-}
-
-void __stdcall OnGetPartialResurrect(Era::TEvent *)
-{
-    Era::x[1] = partialSpells ? 1 : 0;
-    Era::x[2] = partialCreatures ? 1 : 0;
-}
 
 // !!FU(MVB_SetEnchanter):P(stack)/(1, 0, -1)/(power = duration, 0 = 3)/(every n rounds, 0 = 3);
 void __stdcall OnSetEnchanter(Era::TEvent *)
@@ -1478,8 +1378,6 @@ void ResetAbilityGame()
     typeSpellReduce.clear();
     for (auto &types : typeTrait)
         types.clear();
-    partialSpells = true;
-    partialCreatures = true;
 }
 
 void RegisterAbilities()
@@ -1514,12 +1412,6 @@ void RegisterAbilities()
     Era::RegisterHandler(OnGetAreaShot, "MVB_GetAreaShot");
     Era::RegisterHandler(OnSetAreaShotType, "MVB_SetAreaShotType");
     Era::RegisterHandler(OnGetAreaShotType, "MVB_GetAreaShotType");
-    Era::RegisterHandler(OnSetEnchanterMissile, "MVB_SetEnchanterMissile");
-    Era::RegisterHandler(OnGetEnchanterMissile, "MVB_GetEnchanterMissile");
-    Era::RegisterHandler(OnSetEnchanterMissileType, "MVB_SetEnchanterMissileType");
-    Era::RegisterHandler(OnGetEnchanterMissileType, "MVB_GetEnchanterMissileType");
-    Era::RegisterHandler(OnSetPartialResurrect, "MVB_SetPartialResurrect");
-    Era::RegisterHandler(OnGetPartialResurrect, "MVB_GetPartialResurrect");
     Era::RegisterHandler(OnSetEnchanter, "MVB_SetEnchanter");
     Era::RegisterHandler(OnGetEnchanter, "MVB_GetEnchanter");
     Era::RegisterHandler(OnSetEnchanterType, "MVB_SetEnchanterType");
@@ -1589,11 +1481,6 @@ void InstallAbilityHooks(PatcherInstance *pi)
             pi->WriteLoHook(AI_AREA_HIT, HookAiAreaHit))
             hookBits |= HOOK_AREA_SHOT;
     }
-    if (hookable(SHOT_FLIGHT_TYPE, "8B 4B 34 89 45 F0") && pi->WriteLoHook(SHOT_FLIGHT_TYPE, HookShotFlight))
-        hookBits |= HOOK_ENCHANTER_MISSILE;
-    // Resurrection with fewer hit points than one creature has.
-    if (hookable(RAISE_CHECK, "39 B7 C0 00 00 00 7E 7E") && pi->WriteLoHook(RAISE_CHECK, HookRaiseCheck))
-        hookBits |= HOOK_PARTIAL_RAISE;
     // Golems.
     if (spliceable(SPELL_DAMAGE_TYPE, "55 8B EC 8B 45 08") && CodeMatches(SPELL_DAMAGE_TARGET, "8B 4F 34 8B D6 51 8B C8") &&
         CodeMatches(SPELL_DAMAGE_AFTER, "8B 4D F0 57 56 50"))

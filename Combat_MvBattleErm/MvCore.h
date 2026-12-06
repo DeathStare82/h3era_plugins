@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 13;
+constexpr INT32 PLUGIN_VERSION = 12;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -209,9 +209,7 @@ enum HookBit : UINT
     HOOK_NO_RANGE_PENALTY = 1 << 21,
     HOOK_NO_WALL_PENALTY = 1 << 22,
     HOOK_AREA_SHOT = 1 << 23,       // fire / death cloud / physical area shots
-    HOOK_ENCHANTER_MISSILE = 1 << 24, // the Enchanters' ray of light as a shot's flight
-    HOOK_PARTIAL_RAISE = 1 << 25,     // resurrection below one whole creature
-    HOOK_ALL = (1 << 26) - 1,
+    HOOK_ALL = (1 << 24) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
