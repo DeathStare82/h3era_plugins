@@ -1,0 +1,1540 @@
+#include "SpellEffects.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+// Heroes II style battle animations (spells and other battle effects).
+//
+//   Cold Ray (Ice Bolt by default)  The game flies an ice bolt from the caster to the target
+//                                   (combatManager::shootAnimatedMissile). The plugin shows a row of rings from
+//                                   the DEF named in the settings instead: one ring after another along the same
+//                                   line, from the caster to the target. With size_by_distance (the default) the
+//                                   size of a ring depends on its place on the line: the ring at the caster shows
+//                                   the first DEF frame (smallest), the ring at the target the last one (biggest).
+//                                   The rings are drawn the way the game draws its own battle pictures (whole
+//                                   screen buffer, battlefield coordinates), so HD mod moves them with the combat
+//                                   window exactly as it moves the game's pictures (see DrawRing).
+//   Lightning Bolt                  The game drops a lightning sprite on the target from above
+//                                   (combatManager::spellEffect(1, target, 10, false)). The plugin draws a bolt
+//                                   from the caster's hand to the target with the game's own bolt routine
+//                                   (combatManager::doBolt, the one Chain Lightning uses between its targets).
+//   Death Ripple                    Before the game shows its DEF on every stack (combatManager::showMassSpell),
+//                                   the plugin bends the battlefield picture with a travelling wave.
+//   Clone                           army::drawToBuffer tints a clone's palette with
+//                                   TPalette16::AdjustHSV(0.67, 1.0, 2.0, 2.0): every colour becomes a light blue.
+//                                   The plugin changes those four values, so by default the clone keeps its own
+//                                   colours and only gets lighter (as in Heroes II).
+//   Good luck                       army::checkLuck (inlined into the melee and the ranged attack) plays
+//                                   spellEffect(18 = Fortune, attacker, 100, false): a small rainbow over the stack.
+//                                   The plugin draws the Heroes II rainbow instead: it comes down from the top of the
+//                                   battlefield, off to the stack's own army side, and lands on the lucky stack
+//                                   (see PlayRainbow).
+//
+// How the game casts (homm3-decomp src/spells.cpp, combatManager::castSpell):
+//   castX, castY = the hand of the battle hero (table of the battle hero DEFs, see HeroHandPoint) or, for a
+//                  creature caster, the middle of the acting stack;
+//   the hero plays its casting frames, then the spell's own arm of the switch:
+//     SPELL_ICE_BOLT:       shootAnimatedMissile(castX, castY, target->midX(), target->midY(), 5, angles, sprites)
+//     SPELL_LIGHTNING_BOLT: spellEffect(1, target, 10, false)            (also SPELL_TITANS_LIGHTNING_BOLT)
+//     SPELL_DEATH_RIPPLE:   damage to every stack, then showMassSpell(effected, effect, true)
+//   chainLightning (SPELL_CHAIN_LIGHTNING) strikes its first target with spellEffect(37, target, 0, false).
+//
+// The plugin hooks castSpell to know which spell is being cast and by whom, and the three drawing functions above.
+// Each of them only changes what it does while castSpell runs for one of the spells named in the settings, so
+// every other use of these functions (other spells, ERM, other plugins) stays as it was.
+//
+// Addresses (h3era.exe, the SoD 3.2 layout H3API uses). spells.obj of homm3-decomp (GOG Complete 4.0) sits 0x310
+// lower than in ERA, cmbtmgr.obj 0x420 higher, drawing.obj 0x480 higher:
+//   castSpell             0x59FE30 + 0x310 = 0x5A0140 (Combat_UnrestrictedQuicksandLandMine hooks it too)
+//   showMassSpell         0x5A67C0 + 0x310 = 0x5A6AD0 (Combat_MvBattleErm)
+//   doBolt                0x5A5C20 + 0x310 = 0x5A5F30 (Combat_SmoothMissiles)
+//   shootAnimatedMissile  0x467DB0 - 0x420 = 0x467990 (Combat_SmoothMissiles)
+//   spellEffect(army)     0x496840 - 0x480 = 0x4963C0 (H3API H3CombatManager::PlayMagicAnimation)
+//   army::drawToBuffer    0x43E140 - 0x2E0 = 0x43DE60 (Interface_SpellsDescription "DrawStack")
+//   TPalette16::AdjustHSV 0x522B50 + 0x4F0 = 0x523040 (palette.obj: H3API's 0x522B40, 0x522BC0, 0x522DD0, 0x522E30,
+//                                                      0x522E40 are 0x4F0 above the decomp's TPalette16 functions)
+// Before hooking, the plugin checks that castSpell really calls the three functions (call rel32 to each address).
+
+namespace spell_effects
+{
+namespace
+{
+constexpr LPCSTR LOG_SOURCE = "SpellEffects";
+
+// ------------------------------------------------------------------------------------------------
+// Game code and data
+// ------------------------------------------------------------------------------------------------
+constexpr UINT CAST_SPELL = 0x5A0140;             // castSpell(spell, hex, casterKind, hex2, mastery, power)
+constexpr UINT CAST_SPELL_SIZE = 0x2A4F;
+constexpr UINT SHOOT_ANIMATED_MISSILE = 0x467990; // shootAnimatedMissile(sx, sy, dx, dy, nsprites, angles, names)
+constexpr UINT SPELL_EFFECT_ON_STACK = 0x4963C0;  // spellEffect(effect, army *target, delay, bool doWince)
+constexpr UINT SHOW_MASS_SPELL = 0x5A6AD0;        // showMassSpell(bool (&effected)[2][20], effect, bool wince)
+constexpr UINT DO_BOLT = 0x5A5F30;                // doBolt(17 arguments), see PlayLightning
+constexpr UINT DO_BOLT_SPEED_READ = 0x5A601C;     // fmul dword ptr [reg*4 + combat speed factors]
+constexpr UINT REDRAW = 0x493FC0;                 // drawFrame(update, limitCreature, limitDraw, delay, bg, wait)
+constexpr UINT IS_QUICK_COMBAT = 0x46A080;        // isQuickCombat() -> BOOL8
+constexpr UINT UPDATE_SCREEN = 0x603190;          // heroWindowManager::updateScreen(x, y, w, h), screen pixels
+constexpr UINT DELAY_MS = 0x4F8A50;               // GameTime::delay(ms), fastcall: waits, handles messages
+constexpr UINT DRAW_SPELL_EFFECT = 0x47BA90;      // CSprite::DrawSpellEffect(seq, frame, sx, sy, sw, sh, dst,
+                                                  //   dx, dy, dw, dh, pitch, hflip, alpha), thiscall
+constexpr UINT BATTLE_RECT = 0x694F68;            // combatManager::s_combatAreaLimits {0, 0, 799, 555}
+constexpr UINT COMBAT_SPEED = 0x69883C;           // g_config.m_combatSpeed
+constexpr UINT COMBAT_SPEED_FACTORS = 0x63CF7C;   // float[3] {1.0, 0.63, 0.4}
+constexpr UINT CAST_FRAME_READ = 0x5A051B;        // castSpell: mov eax, [edx + g_combatHeroSprites[0].castFrame]
+constexpr UINT HERO_INFO_TABLE = 0x67DCE8;        // pointer to the hero table (0x5C bytes each, +0 female)
+constexpr UINT HERO_CLASS_TABLE = 0x67DCEC;       // pointer to the class table (0x40 bytes each, +0 town)
+constexpr UINT DRAW_STACK = 0x43DE60;             // army::drawToBuffer(x, y, numBoxOnly)
+constexpr UINT DRAW_STACK_SIZE = 0x8C0;
+constexpr UINT PALETTE_ADJUST_HSV = 0x523040;     // TPalette16::AdjustHSV(hue, hueAdjust, saturation, value), thiscall
+
+// combatManager fields
+constexpr UINT CM_HERO = 0x53CC;          // hero *[2]
+constexpr UINT CM_HERO_DEF = 0x5404;      // battle hero DEF [2]
+constexpr UINT CM_STACKS = 0x54CC;        // army[2][21], 0x548 bytes each
+constexpr UINT CM_ACTING_SIDE = 0x132B8;  // getCurrentArmy(): m_armies[m_actingSide][m_actingSlot]
+constexpr UINT CM_ACTING_SLOT = 0x132BC;
+constexpr UINT CM_CURRENT_SIDE = 0x132C0; // the side that casts (castSpell's m_currentSide)
+constexpr UINT CM_FINISHED = 0x132F8;
+constexpr UINT CM_DLG = 0x132FC;
+constexpr UINT CM_VISIBLE = 0x13300;      // drawFrame draws nothing while this is 0
+constexpr UINT ARMY_BYTES = 0x548;
+constexpr UINT ST_SIDE = 0xF4;       // army: side, 0 = attacker, 1 = defender
+constexpr INT32 SIDE_STACKS = 21;
+constexpr UINT HERO_ID = 0x1A;
+constexpr UINT HERO_CLASS = 0x30;
+
+// castSpell's casterKind
+constexpr INT32 CASTER_HERO = 0;
+constexpr INT32 CASTER_ARTIFACT = 2; // cast by the hero's artifact: the hero's hand as well
+
+// Spell animation numbers (H3API eMagicAnimation)
+constexpr INT32 MAGIC_LIGHTNING_BOLT = 1;
+constexpr INT32 MAGIC_CHAIN_LIGHTNING_BOLT = 37;
+constexpr INT32 SPELL_CHAIN_LIGHTNING = 19;
+constexpr INT32 MAGIC_FORTUNE = 18; // the good luck animation (army::checkLuck) and the Fortune spell
+
+// Hand of a battle hero when the table cannot be read (the original table holds 91..102 and 52..68).
+constexpr INT32 DEFAULT_CAST_X = 96;
+constexpr INT32 DEFAULT_CAST_Y = 60;
+
+constexpr double PI = 3.14159265358979323846;
+
+// ------------------------------------------------------------------------------------------------
+// Settings (Lang/spell_effects.json)
+// ------------------------------------------------------------------------------------------------
+struct SpellList
+{
+    std::vector<INT32> ids;
+
+    // "16", "17, 57", "24 25": every number in the text.
+    void Set(const char *text)
+    {
+        ids.clear();
+        const char *p = text;
+        while (p && *p)
+        {
+            if ((*p >= '0' && *p <= '9') || (*p == '-' && p[1] >= '0' && p[1] <= '9'))
+            {
+                char *end = nullptr;
+                const long value = std::strtol(p, &end, 10);
+                if (value >= 0 && value < 1000)
+                    ids.push_back(INT32(value));
+                p = end;
+            }
+            else
+                ++p;
+        }
+    }
+
+    bool Has(INT32 id) const
+    {
+        for (const INT32 known : ids)
+            if (known == id)
+                return true;
+        return false;
+    }
+};
+
+struct ColdRaySettings
+{
+    BOOL enabled = TRUE;
+    SpellList spells;
+    char def[64] = "ColdRing.def";
+    INT32 spacing = 26;    // pixels between two rings
+    INT32 skipStart = 0;   // pixels from the hand without rings
+    INT32 spawnEvery = 1;  // pictures between two rings appearing
+    INT32 ringsPerStep = 1; // rings that appear together (long rays get there sooner)
+    INT32 frameMs = 40;    // one picture (times the combat speed factor)
+    INT32 ringLife = 0;    // pictures a ring stays; 0 = until the end
+    INT32 endHold = 3;     // pictures the whole row stays after the last ring has finished growing
+    BOOL transparent = FALSE;
+    BOOL mirrorLeft = TRUE; // mirror the DEF when the ray goes to the left
+    BOOL sizeByDistance = TRUE;   // ring size by place on the ray: first frame at the caster, last at the target
+    BOOL growIn = FALSE;          // with sizeByDistance: a new ring grows from the first frame up to its own size
+    BOOL addWindowOffset = FALSE; // old way: the plugin adds the combat window position itself (see DrawRing)
+    INT32 shiftX = 0;             // pixels, moves the whole row to the right (left when negative)
+    INT32 shiftY = 0;             // pixels, moves the whole row down (up when negative)
+};
+
+struct LightningSettings
+{
+    BOOL enabled = TRUE;
+    SpellList spells;
+    BOOL chainLightning = FALSE; // also start Chain Lightning from the hand
+    INT32 color = 0x131;         // 305 = Chain Lightning colours
+    INT32 startThickness = 9;
+    INT32 endThickness = 3;
+    INT32 forks = 0;             // doBolt splitFrequency: 0 = one bolt, else forks every about this many pixels
+    INT32 forkLength = 80;
+    INT32 distortMin = 10;
+    INT32 distortMax = 80;
+    INT32 drawDelay = 0;         // ms per bolt segment while it is drawn (times the combat speed factor)
+    INT32 holdMs = 150;          // the finished bolt stays this long
+    INT32 flashes = 1;           // how many bolts one after another
+    INT32 gapMs = 40;            // pause between two flashes
+    BOOL playOriginal = FALSE;   // also drop the game's lightning sprite afterwards
+};
+
+struct RippleSettings
+{
+    BOOL enabled = TRUE;
+    SpellList spells;
+    INT32 frames = 24;
+    INT32 frameMs = 40;
+    INT32 amplitude = 10;  // pixels, sideways
+    INT32 vertical = 0;    // pixels, up and down
+    INT32 wavelength = 48; // pixels between two crests
+    INT32 waves = 2;       // how far the wave travels during the effect, in wavelengths
+};
+
+// Good luck rainbow, drawn the way Heroes II draws it (see PlayRainbow).
+struct RainbowSettings
+{
+    BOOL enabled = TRUE;
+    INT32 thickness = 15;     // pixels across the band (Heroes II: 15)
+    INT32 alpha = 90;         // % opacity
+    INT32 startSide = 0;      // 0: attacker's from the left, defender's from the right (Heroes II); 1: right; -1: left
+    INT32 spread = 100;       // % of the Heroes II sideways distance between the start and the stack
+    INT32 topThreshold = 140; // landing point higher than this (smaller y): the rainbow comes in from the side edge
+    INT32 endOffsetX = 0;     // landing point, from the middle of the stack
+    INT32 endOffsetY = -25;
+    INT32 growFrames = 30;    // pictures it takes to reach the stack (Heroes II: 30 steps)
+    INT32 holdFrames = 12;    // pictures it stays whole
+    INT32 fadeFrames = 4;     // pictures it takes to fade out
+    INT32 frameMs = 35;       // one picture (times the combat speed factor)
+    BOOL playOriginal = FALSE; // also the game's small rainbow afterwards
+    BOOL fortuneSpell = FALSE; // also for the Fortune spell cast on one stack (same animation number)
+};
+
+// Clone colours: TPalette16::AdjustHSV(hue, hueAdjust, saturation, value) for every colour of the clone's palette.
+//   hue        < 0: keep each colour's own hue; 0..359: turn the colours toward this hue (degrees)
+//   hueStrength 0..100: how far toward that hue (the game's clone: 240 degrees, 100)
+//   saturation 100 = unchanged, < 100 paler, > 100 more vivid (the game: 200)
+//   brightness 100 = unchanged, > 100 lighter toward white, < 100 darker (the game: 200)
+struct CloneSettings
+{
+    BOOL enabled = TRUE;
+    INT32 hue = -1;
+    INT32 hueStrength = 100;
+    INT32 saturation = 80;
+    INT32 brightness = 170;
+};
+
+struct Settings
+{
+    BOOL enabled = TRUE;
+    INT32 handOffsetX = 0; // towards the enemy
+    INT32 handOffsetY = 0; // down
+    ColdRaySettings coldRay;
+    LightningSettings lightning;
+    RippleSettings ripple;
+    CloneSettings clone;
+    RainbowSettings rainbow;
+
+    void Load();
+};
+
+Settings settings;
+UINT loggedOnce = 0;
+INT32 loggedPlays = 0;
+
+void Log(LPCSTR operation, LPCSTR text)
+{
+    if (Era::WriteLog)
+        Era::WriteLog(LOG_SOURCE, operation, text);
+}
+
+void LogOnce(UINT bit, LPCSTR operation, LPCSTR text)
+{
+    if (loggedOnce & bit)
+        return;
+    loggedOnce |= bit;
+    Log(operation, text);
+}
+
+// The first few effects shown, so the log tells where they were drawn.
+void LogPlay(LPCSTR text)
+{
+    if (loggedPlays >= 6)
+        return;
+    ++loggedPlays;
+    Log("Play", text);
+}
+
+INT32 Limit(INT32 value, INT32 low, INT32 high)
+{
+    return value < low ? low : value > high ? high : value;
+}
+
+INT32 Round(double value)
+{
+    return INT32(std::floor(value + 0.5));
+}
+
+void ReadBool(const char *key, BOOL &target)
+{
+    bool found = false;
+    const INT32 value = EraJS::readInt(key, found);
+    if (found)
+        target = value != 0;
+}
+
+void ReadInt(const char *key, INT32 &target, INT32 low, INT32 high)
+{
+    bool found = false;
+    const INT32 value = EraJS::readInt(key, found);
+    if (found)
+        target = Limit(value, low, high);
+}
+
+void ReadSpells(const char *key, SpellList &target, const char *fallback)
+{
+    target.Set(fallback);
+    bool found = false;
+    const char *text = EraJS::read(key, found);
+    if (found && text)
+        target.Set(text);
+}
+
+void ReadText(const char *key, char *target, size_t size)
+{
+    bool found = false;
+    const char *text = EraJS::read(key, found);
+    if (found && text && *text)
+        std::snprintf(target, size, "%s", text);
+}
+
+void Settings::Load()
+{
+    ReadBool("spell_effects.enabled", enabled);
+    ReadInt("spell_effects.hand_offset_x", handOffsetX, -200, 200);
+    ReadInt("spell_effects.hand_offset_y", handOffsetY, -200, 200);
+
+    ColdRaySettings &c = coldRay;
+    ReadBool("spell_effects.cold_ray.enabled", c.enabled);
+    ReadSpells("spell_effects.cold_ray.spells", c.spells, "16");
+    ReadText("spell_effects.cold_ray.def", c.def, sizeof(c.def));
+    ReadInt("spell_effects.cold_ray.ring_spacing", c.spacing, 4, 400);
+    ReadInt("spell_effects.cold_ray.skip_start", c.skipStart, 0, 400);
+    ReadInt("spell_effects.cold_ray.spawn_every", c.spawnEvery, 1, 20);
+    ReadInt("spell_effects.cold_ray.rings_per_step", c.ringsPerStep, 1, 20);
+    ReadInt("spell_effects.cold_ray.frame_ms", c.frameMs, 0, 1000);
+    ReadInt("spell_effects.cold_ray.ring_life", c.ringLife, 0, 200);
+    ReadInt("spell_effects.cold_ray.end_hold", c.endHold, 0, 100);
+    ReadBool("spell_effects.cold_ray.transparent", c.transparent);
+    ReadBool("spell_effects.cold_ray.mirror_left", c.mirrorLeft);
+    ReadBool("spell_effects.cold_ray.size_by_distance", c.sizeByDistance);
+    ReadBool("spell_effects.cold_ray.grow_in", c.growIn);
+    ReadBool("spell_effects.cold_ray.add_window_offset", c.addWindowOffset);
+    ReadInt("spell_effects.cold_ray.shift_x", c.shiftX, -1000, 1000);
+    ReadInt("spell_effects.cold_ray.shift_y", c.shiftY, -1000, 1000);
+
+    LightningSettings &l = lightning;
+    ReadBool("spell_effects.lightning.enabled", l.enabled);
+    ReadSpells("spell_effects.lightning.spells", l.spells, "17");
+    ReadBool("spell_effects.lightning.chain_lightning", l.chainLightning);
+    ReadInt("spell_effects.lightning.color", l.color, 0, 0xFFFF);
+    ReadInt("spell_effects.lightning.start_thickness", l.startThickness, 1, 30);
+    ReadInt("spell_effects.lightning.end_thickness", l.endThickness, 1, 30);
+    ReadInt("spell_effects.lightning.forks", l.forks, 0, 400);
+    ReadInt("spell_effects.lightning.fork_length", l.forkLength, 2, 400);
+    ReadInt("spell_effects.lightning.distort_min", l.distortMin, 0, 90);
+    ReadInt("spell_effects.lightning.distort_max", l.distortMax, 0, 90);
+    ReadInt("spell_effects.lightning.draw_delay", l.drawDelay, 0, 100);
+    ReadInt("spell_effects.lightning.hold_ms", l.holdMs, 0, 3000);
+    ReadInt("spell_effects.lightning.flashes", l.flashes, 1, 10);
+    ReadInt("spell_effects.lightning.gap_ms", l.gapMs, 0, 1000);
+    ReadBool("spell_effects.lightning.play_original", l.playOriginal);
+    // The white and green colour tables of drawBolt cover spans of up to 10 pixels; the spectrum ones 15.
+    const bool tabled = l.color == 0x12C || l.color == 0x12E || l.color == 0x12F || l.color == 0x130;
+    if (tabled)
+    {
+        l.startThickness = (std::min)(l.startThickness, 10);
+        l.endThickness = (std::min)(l.endThickness, 10);
+    }
+
+    RippleSettings &r = ripple;
+    ReadBool("spell_effects.death_ripple.enabled", r.enabled);
+    ReadSpells("spell_effects.death_ripple.spells", r.spells, "24");
+    ReadInt("spell_effects.death_ripple.frames", r.frames, 1, 200);
+    ReadInt("spell_effects.death_ripple.frame_ms", r.frameMs, 0, 1000);
+    ReadInt("spell_effects.death_ripple.amplitude", r.amplitude, 0, 100);
+    ReadInt("spell_effects.death_ripple.vertical_amplitude", r.vertical, 0, 100);
+    ReadInt("spell_effects.death_ripple.wavelength", r.wavelength, 4, 1000);
+    ReadInt("spell_effects.death_ripple.waves", r.waves, 0, 20);
+
+    CloneSettings &k = clone;
+    ReadBool("spell_effects.clone.enabled", k.enabled);
+    ReadInt("spell_effects.clone.hue", k.hue, -1, 359);
+    ReadInt("spell_effects.clone.hue_strength", k.hueStrength, 0, 100);
+    ReadInt("spell_effects.clone.saturation", k.saturation, 0, 1000);
+    ReadInt("spell_effects.clone.brightness", k.brightness, 0, 1000);
+
+    RainbowSettings &w = rainbow;
+    ReadBool("spell_effects.luck_rainbow.enabled", w.enabled);
+    ReadInt("spell_effects.luck_rainbow.thickness", w.thickness, 3, 60);
+    ReadInt("spell_effects.luck_rainbow.alpha", w.alpha, 5, 100);
+    ReadInt("spell_effects.luck_rainbow.start_side", w.startSide, -1, 1);
+    ReadInt("spell_effects.luck_rainbow.spread", w.spread, 0, 300);
+    ReadInt("spell_effects.luck_rainbow.top_threshold", w.topThreshold, 0, 556);
+    ReadInt("spell_effects.luck_rainbow.end_offset_x", w.endOffsetX, -300, 300);
+    ReadInt("spell_effects.luck_rainbow.end_offset_y", w.endOffsetY, -300, 300);
+    ReadInt("spell_effects.luck_rainbow.grow_frames", w.growFrames, 1, 200);
+    ReadInt("spell_effects.luck_rainbow.hold_frames", w.holdFrames, 0, 200);
+    ReadInt("spell_effects.luck_rainbow.fade_frames", w.fadeFrames, 0, 100);
+    ReadInt("spell_effects.luck_rainbow.frame_ms", w.frameMs, 0, 1000);
+    ReadBool("spell_effects.luck_rainbow.play_original", w.playOriginal);
+    ReadBool("spell_effects.luck_rainbow.fortune_spell", w.fortuneSpell);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Game state
+// ------------------------------------------------------------------------------------------------
+template <typename T> T &Field(const void *base, UINT offset)
+{
+    return *reinterpret_cast<T *>(reinterpret_cast<UINT_PTR>(base) + offset);
+}
+
+bool CodeMatches(UINT address, const UINT8 *bytes, size_t count)
+{
+    const UINT8 *code = reinterpret_cast<const UINT8 *>(address);
+    for (size_t i = 0; i < count; ++i)
+        if (code[i] != bytes[i])
+            return false;
+    return true;
+}
+
+// Calls (call rel32) from [start, start + size) to target.
+INT32 CountCalls(UINT start, UINT size, UINT target)
+{
+    INT32 count = 0;
+    for (UINT address = start; address + 5 <= start + size; ++address)
+        if (ByteAt(address) == 0xE8 && address + 5 + UINT(IntAt(address + 1)) == target)
+            ++count;
+    return count;
+}
+
+// fld / fmul dword ptr [reg*4 + disp32]: the combat speed table read ERA_SystemOptionsExtension redirects.
+bool SpeedTableReadMatches(UINT address)
+{
+    const UINT8 *code = reinterpret_cast<const UINT8 *>(address);
+    const bool opcode = (code[0] == 0xD9 && code[1] == 0x04) || (code[0] == 0xD8 && code[1] == 0x0C);
+    return opcode && (code[2] & 0xC7) == 0x85;
+}
+
+// ms times the combat speed factor, from the table the game itself uses for its bolts.
+INT32 ScaledDelay(INT32 ms)
+{
+    if (ms <= 0)
+        return 0;
+    INT32 speed = IntAt(COMBAT_SPEED);
+    const float *table = nullptr;
+    if (SpeedTableReadMatches(DO_BOLT_SPEED_READ))
+        table = *reinterpret_cast<float *const *>(DO_BOLT_SPEED_READ + 3);
+    if (!table || speed < 0 || speed > 63)
+    {
+        table = reinterpret_cast<const float *>(COMBAT_SPEED_FACTORS);
+        speed = Limit(speed, 0, 2);
+    }
+    float factor = table[speed];
+    if (!(factor > 0.0f && factor <= 10.0f))
+        factor = 1.0f;
+    return (std::max)(1, Round(double(ms) * factor));
+}
+
+void Wait(INT32 ms)
+{
+    if (ms > 0)
+        FASTCALL_1(void, DELAY_MS, ms);
+}
+
+bool IsQuickCombat(H3CombatManager *combat)
+{
+    return THISCALL_1(BOOL8, IS_QUICK_COMBAT, combat) != 0;
+}
+
+// Window shown, not a quick (hidden) battle, not finished.
+bool CanAnimate(H3CombatManager *combat)
+{
+    return combat && !Field<INT32>(combat, CM_FINISHED) && Field<INT32>(combat, CM_VISIBLE) && !IsQuickCombat(combat);
+}
+
+// Arguments as the game passes them: (1,0,0,delay,1,1) for each animation picture, (0,0,0,delay,1,1) when the
+// caller draws on the screen buffer itself before showing it, (1,0,0,0,1,0) for one clean picture.
+void Redraw(H3CombatManager *combat, INT32 show, INT32 delayMs, INT32 wait)
+{
+    THISCALL_7(void, REDRAW, combat, show, 0, 0, delayMs, 1, wait);
+}
+
+// The battlefield part of the screen buffer. Battlefield coordinates (squares, castX, midX) count from the corner
+// of the combat window; with HD mod the window sits inside a bigger screen and HD adds the offset inside the game's
+// own drawing, so drawing straight on the screen buffer has to add it (as Combat_MvBattleErm does).
+struct Area
+{
+    PUINT8 base = nullptr; // screen buffer at (left, top)
+    INT32 left = 0, top = 0, width = 0, height = 0; // on the screen
+    INT32 pitch = 0, pixelSize = 0;
+    INT32 shiftX = 0, shiftY = 0; // battlefield point (0,0) relative to (left, top)
+};
+
+bool BattlefieldArea(H3CombatManager *combat, Area &area)
+{
+    H3WindowManager *windows = H3WindowManager::Get();
+    H3LoadedPcx16 *screen = windows ? windows->screenPcx16 : nullptr;
+    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return false;
+    const INT32 pixelSize = screen->scanlineSize / screen->width;
+    if (pixelSize != 2 && pixelSize != 4)
+        return false;
+    INT32 originX = 0, originY = 0;
+    const H3BaseDlg *dlg = Field<const H3BaseDlg *>(combat, CM_DLG);
+    if (dlg)
+    {
+        originX = dlg->GetX();
+        originY = dlg->GetY();
+    }
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    const INT32 left = (std::max)(originX + rect[0], 0);
+    const INT32 top = (std::max)(originY + rect[1], 0);
+    const INT32 right = (std::min)(originX + rect[2] + 1, screen->width);
+    const INT32 bottom = (std::min)(originY + rect[3] + 1, screen->height);
+    if (right <= left || bottom <= top)
+        return false;
+    area.base = screen->buffer + top * screen->scanlineSize + left * pixelSize;
+    area.left = left;
+    area.top = top;
+    area.width = right - left;
+    area.height = bottom - top;
+    area.pitch = screen->scanlineSize;
+    area.pixelSize = pixelSize;
+    area.shiftX = originX - left;
+    area.shiftY = originY - top;
+    return true;
+}
+
+void ShowArea(const Area &area)
+{
+    THISCALL_5(void, UPDATE_SCREEN, H3WindowManager::Get(), area.left, area.top, area.width, area.height);
+}
+
+// The same checks as the game: the group exists in activeGroups and has frames.
+INT32 GroupFrames(const H3LoadedDef *def, INT32 group)
+{
+    if (!def || !def->groups || group < 0 || group >= def->groupsCount)
+        return 0;
+    if (def->activeGroups && !def->activeGroups[group])
+        return 0;
+    const H3LoadedDef::DefGroup *frames = def->groups[group];
+    return frames ? frames->count : 0;
+}
+
+// A DEF picture at battlefield (x, y) (top left corner of the DEF), clipped to the battlefield, with the blitter the
+// game uses for spell animations.
+void DrawDef(const Area &area, H3LoadedDef *def, INT32 frame, INT32 x, INT32 y, bool mirror, bool transparent)
+{
+    THISCALL_15(void, DRAW_SPELL_EFFECT, def, 0, frame, 0, 0, def->widthDEF, def->heightDEF, area.base,
+                x + area.shiftX, y + area.shiftY, area.width, area.height, area.pitch, mirror ? 1 : 0,
+                transparent ? 1 : 0);
+}
+
+// The whole screen buffer, as the game itself hands it to its DEF drawing during a battle.
+struct ScreenBuffer
+{
+    PUINT8 buffer = nullptr;
+    INT32 width = 0, height = 0, pitch = 0;
+};
+
+bool GameScreen(ScreenBuffer &out)
+{
+    H3WindowManager *windows = H3WindowManager::Get();
+    H3LoadedPcx16 *screen = windows ? windows->screenPcx16 : nullptr;
+    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return false;
+    out.buffer = screen->buffer;
+    out.width = screen->width;
+    out.height = screen->height;
+    out.pitch = screen->scanlineSize;
+    return true;
+}
+
+// A DEF picture at battlefield (x, y), drawn exactly the way the game draws its own battle pictures: the whole
+// screen buffer and battlefield coordinates, without the combat window position. With HD mod (combat window in the
+// middle of a bigger screen) HD moves these pictures with the window by itself. Adding the window position here
+// as well (DrawDef, add_window_offset = 1) moved the rings a second time: the row started far right of and below
+// the hero's hand and ran past the target.
+void DrawRing(const ScreenBuffer &screen, H3LoadedDef *def, INT32 frame, INT32 x, INT32 y, bool mirror, bool transparent)
+{
+    THISCALL_15(void, DRAW_SPELL_EFFECT, def, 0, frame, 0, 0, def->widthDEF, def->heightDEF, screen.buffer, x, y,
+                screen.width, screen.height, screen.pitch, mirror ? 1 : 0, transparent ? 1 : 0);
+}
+
+// Shows the battlefield-sized corner (0, 0) of the screen as well, for a layout where the screen update is moved by
+// the combat window position too. Without such a layout the corner holds nothing new and showing it changes nothing.
+void ShowCorner(const Area &area, const ScreenBuffer &screen)
+{
+    if (area.left == 0 && area.top == 0)
+        return;
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    const INT32 width = (std::min)(rect[2] - rect[0] + 1, screen.width);
+    const INT32 height = (std::min)(rect[3] - rect[1] + 1, screen.height);
+    if (width > 0 && height > 0)
+        THISCALL_5(void, UPDATE_SCREEN, H3WindowManager::Get(), 0, 0, width, height);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Pixels the plugin writes itself (death ripple, luck rainbow)
+// ------------------------------------------------------------------------------------------------
+// The game draws the battlefield into the screen buffer at battlefield coordinates; with HD mod the combat window is
+// shown inside a bigger screen. Where battlefield pixel (0, 0) ends up in the buffer has been seen both ways: at the
+// corner of the buffer (the cold ray rings sit right drawn there, see DrawRing) and at the combat window position
+// (Combat_MvBattleErm and Interface_SpellsDescription add it). The plugin does not guess: right after the game has
+// drawn the battlefield into the buffer (drawFrame without showing it), the clean background picture drawFrame copies
+// first (combatManager::m_saveScreenPostGrid, H3API drawBuffer) shows through almost everywhere. Of the two possible
+// places, the one where more sample pixels equal the background is the battlefield.
+struct BattleCanvas
+{
+    PUINT8 base = nullptr; // battlefield pixel (0, 0) in the screen buffer
+    INT32 pitch = 0;
+    INT32 pixelSize = 0;
+    INT32 left = 0, top = 0, right = 0, bottom = 0; // the battlefield clipped to the buffer, battlefield coordinates
+    INT32 offsetX = 0, offsetY = 0;                  // battlefield (0, 0) in the buffer
+    INT32 matchesCorner = 0, matchesWindow = 0, samples = 0;
+};
+
+UINT ReadPixel(const UINT8 *p, INT32 size)
+{
+    return size == 2 ? *reinterpret_cast<const UINT16 *>(p) : *reinterpret_cast<const UINT32 *>(p);
+}
+
+void WritePixel(UINT8 *p, INT32 size, UINT value)
+{
+    if (size == 2)
+        *reinterpret_cast<UINT16 *>(p) = UINT16(value);
+    else
+        *reinterpret_cast<UINT32 *>(p) = value;
+}
+
+// alpha 0..256 of `front` over `back`. 16 bit pixels are RGB565, 32 bit ones XRGB8888 (top byte kept from `back`).
+UINT Blend(UINT back, UINT front, INT32 alpha, INT32 size)
+{
+    const INT32 rest = 256 - alpha;
+    if (size == 2)
+    {
+        const UINT r = (((front >> 11) & 31) * alpha + ((back >> 11) & 31) * rest) >> 8;
+        const UINT g = (((front >> 5) & 63) * alpha + ((back >> 5) & 63) * rest) >> 8;
+        const UINT b = ((front & 31) * alpha + (back & 31) * rest) >> 8;
+        return (r << 11) | (g << 5) | b;
+    }
+    const UINT r = (((front >> 16) & 255) * alpha + ((back >> 16) & 255) * rest) >> 8;
+    const UINT g = (((front >> 8) & 255) * alpha + ((back >> 8) & 255) * rest) >> 8;
+    const UINT b = ((front & 255) * alpha + (back & 255) * rest) >> 8;
+    return (back & 0xFF000000u) | (r << 16) | (g << 8) | b;
+}
+
+UINT MakeColour(INT32 r, INT32 g, INT32 b, INT32 size)
+{
+    if (size == 2)
+        return (UINT(r >> 3) << 11) | (UINT(g >> 2) << 5) | UINT(b >> 3);
+    return (UINT(r) << 16) | (UINT(g) << 8) | UINT(b);
+}
+
+INT32 BackgroundMatches(const H3LoadedPcx16 *screen, const H3LoadedPcx16 *back, INT32 offsetX, INT32 offsetY,
+                        INT32 pixelSize, INT32 &samples)
+{
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    INT32 matches = 0;
+    samples = 0;
+    for (INT32 y = rect[1] + 90; y <= rect[3] - 8; y += 23)
+        for (INT32 x = rect[0] + 16; x <= rect[2] - 16; x += 37)
+        {
+            const INT32 sx = offsetX + x;
+            const INT32 sy = offsetY + y;
+            if (sx < 0 || sy < 0 || sx >= screen->width || sy >= screen->height || x >= back->width ||
+                y >= back->height)
+                continue;
+            ++samples;
+            const UINT8 *a = screen->buffer + sy * screen->scanlineSize + sx * pixelSize;
+            const UINT8 *b = back->buffer + y * back->scanlineSize + x * pixelSize;
+            if (ReadPixel(a, pixelSize) == ReadPixel(b, pixelSize))
+                ++matches;
+        }
+    return matches;
+}
+
+// Call right after the game has drawn the battlefield into the buffer (Redraw with show = 0).
+bool FindBattleCanvas(H3CombatManager *combat, BattleCanvas &canvas)
+{
+    H3WindowManager *windows = H3WindowManager::Get();
+    const H3LoadedPcx16 *screen = windows ? windows->screenPcx16 : nullptr;
+    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return false;
+    const INT32 pixelSize = screen->scanlineSize / screen->width;
+    if (pixelSize != 2 && pixelSize != 4)
+        return false;
+    INT32 originX = 0, originY = 0;
+    const H3BaseDlg *dlg = Field<const H3BaseDlg *>(combat, CM_DLG);
+    if (dlg)
+    {
+        originX = dlg->GetX();
+        originY = dlg->GetY();
+    }
+    canvas.offsetX = 0;
+    canvas.offsetY = 0;
+    const H3LoadedPcx16 *back = combat->drawBuffer;
+    if ((originX || originY) && back && back->buffer && back->width > 0 &&
+        back->scanlineSize / back->width == pixelSize)
+    {
+        INT32 samplesWindow = 0;
+        canvas.matchesCorner = BackgroundMatches(screen, back, 0, 0, pixelSize, canvas.samples);
+        canvas.matchesWindow = BackgroundMatches(screen, back, originX, originY, pixelSize, samplesWindow);
+        if (canvas.matchesWindow > canvas.matchesCorner)
+        {
+            canvas.offsetX = originX;
+            canvas.offsetY = originY;
+            canvas.samples = samplesWindow;
+        }
+    }
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    canvas.pixelSize = pixelSize;
+    canvas.pitch = screen->scanlineSize;
+    canvas.base = screen->buffer + canvas.offsetY * screen->scanlineSize + canvas.offsetX * pixelSize;
+    canvas.left = (std::max)(rect[0], -canvas.offsetX);
+    canvas.top = (std::max)(rect[1], -canvas.offsetY);
+    canvas.right = (std::min)(rect[2] + 1, screen->width - canvas.offsetX);
+    canvas.bottom = (std::min)(rect[3] + 1, screen->height - canvas.offsetY);
+    return canvas.right > canvas.left && canvas.bottom > canvas.top;
+}
+
+// Puts the battlefield on the screen: the rectangle at the combat window position and, with HD mod, the one at the
+// corner as well (the same pair the cold ray shows, see ShowCorner): one of them is the battlefield, the other holds
+// nothing new.
+void ShowBattlefield(H3CombatManager *combat)
+{
+    H3WindowManager *windows = H3WindowManager::Get();
+    const H3LoadedPcx16 *screen = windows ? windows->screenPcx16 : nullptr;
+    if (!screen)
+        return;
+    INT32 originX = 0, originY = 0;
+    const H3BaseDlg *dlg = Field<const H3BaseDlg *>(combat, CM_DLG);
+    if (dlg)
+    {
+        originX = dlg->GetX();
+        originY = dlg->GetY();
+    }
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    for (INT32 pass = 0; pass < 2; ++pass)
+    {
+        const INT32 x = pass ? 0 : originX;
+        const INT32 y = pass ? 0 : originY;
+        if (pass && !originX && !originY)
+            break;
+        const INT32 left = (std::max)(x + rect[0], 0);
+        const INT32 top = (std::max)(y + rect[1], 0);
+        const INT32 right = (std::min)(x + rect[2] + 1, screen->width);
+        const INT32 bottom = (std::min)(y + rect[3] + 1, screen->height);
+        if (right > left && bottom > top)
+            THISCALL_5(void, UPDATE_SCREEN, windows, left, top, right - left, bottom - top);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Where the spell leaves the caster
+// ------------------------------------------------------------------------------------------------
+struct CastContext
+{
+    bool active = false;
+    INT32 spell = -1;
+    INT32 casterKind = CASTER_HERO;
+    INT32 side = 0;
+};
+
+CastContext cast;
+bool busy = false; // one of the plugin's animations is playing
+
+struct BusyGuard
+{
+    BusyGuard()
+    {
+        busy = true;
+    }
+    ~BusyGuard()
+    {
+        busy = false;
+    }
+};
+
+bool IsHeroCaster(INT32 casterKind)
+{
+    return casterKind == CASTER_HERO || casterKind == CASTER_ARTIFACT;
+}
+
+// g_combatHeroSprites[town][female] = {DEF name, castX, castY, castFrame}, 16 bytes per row, read by castSpell
+// through "mov eax, [edx + &table[0].castFrame]" at 0x5A051B (the same check Combat_MvBattleErm makes).
+bool ReadHeroCastPoint(const UINT8 *hero, INT32 &castX, INT32 &castY)
+{
+    static const UINT8 MOV_EAX_EDX_DISP32[] = {0x8B, 0x82};
+    if (!CodeMatches(CAST_FRAME_READ, MOV_EAX_EDX_DISP32, sizeof(MOV_EAX_EDX_DISP32)))
+        return false;
+    const UINT castFrameColumn = DwordAt(CAST_FRAME_READ + 2);
+    const UINT8 *heroInfo = reinterpret_cast<const UINT8 *>(DwordAt(HERO_INFO_TABLE));
+    const UINT8 *classes = reinterpret_cast<const UINT8 *>(DwordAt(HERO_CLASS_TABLE));
+    if (castFrameColumn < 0x400000 || !heroInfo || !classes)
+        return false;
+    const INT32 heroId = *reinterpret_cast<const INT32 *>(hero + HERO_ID);
+    const INT32 heroClass = *reinterpret_cast<const INT32 *>(hero + HERO_CLASS);
+    if (heroId < 0 || heroId >= 1024 || heroClass < 0 || heroClass >= 64)
+        return false;
+    const INT32 female = *reinterpret_cast<const INT32 *>(heroInfo + heroId * 0x5C);
+    const INT32 town = *reinterpret_cast<const INT32 *>(classes + heroClass * 0x40);
+    const INT32 index = (female ? 1 : 0) + town * 2;
+    if (index < 0 || index >= 18)
+        return false;
+    const INT32 x = IntAt(castFrameColumn - 8 + index * 0x10);
+    const INT32 y = IntAt(castFrameColumn - 4 + index * 0x10);
+    if (x < 0 || x > 400 || y < 0 || y > 400)
+        return false;
+    castX = x;
+    castY = y;
+    return true;
+}
+
+// castSpell's castX, castY for a hero:
+//   left hero:  (castX - 43, castY - 19)
+//   right hero: (heroDef[1]->width - castX + 693, castY - 19)
+bool HeroHandPoint(H3CombatManager *combat, INT32 side, INT32 &x, INT32 &y)
+{
+    if (side < 0 || side > 1)
+        return false;
+    const UINT8 *hero = Field<const UINT8 *>(combat, CM_HERO + side * 4);
+    const H3LoadedDef *def = Field<const H3LoadedDef *>(combat, CM_HERO_DEF + side * 4);
+    if (!hero || !def)
+        return false;
+    INT32 castX = DEFAULT_CAST_X;
+    INT32 castY = DEFAULT_CAST_Y;
+    if (!ReadHeroCastPoint(hero, castX, castY))
+        LogOnce(1, "Hand", "battle hero table not readable: the hand is taken as (96, 60) of the hero picture");
+    if (side == 0)
+        x = castX - 43;
+    else
+        x = def->widthDEF - castX + 693;
+    y = castY - 19;
+    return true;
+}
+
+void ApplyHandOffset(INT32 side, INT32 &x, INT32 &y)
+{
+    x += side == 0 ? settings.handOffsetX : -settings.handOffsetX;
+    y += settings.handOffsetY;
+}
+
+// Where castSpell starts the spell: the hero's hand, or the middle of the acting stack for a creature.
+bool CasterPoint(H3CombatManager *combat, INT32 &x, INT32 &y)
+{
+    if (IsHeroCaster(cast.casterKind))
+    {
+        if (!HeroHandPoint(combat, cast.side, x, y))
+            return false;
+        ApplyHandOffset(cast.side, x, y);
+        return true;
+    }
+    const INT32 side = Field<INT32>(combat, CM_ACTING_SIDE);
+    const INT32 slot = Field<INT32>(combat, CM_ACTING_SLOT);
+    if (side < 0 || side > 1 || slot < 0 || slot >= SIDE_STACKS)
+        return false;
+    const H3CombatCreature *stack = reinterpret_cast<const H3CombatCreature *>(
+        reinterpret_cast<UINT_PTR>(combat) + CM_STACKS + (side * SIDE_STACKS + slot) * ARMY_BYTES);
+    x = stack->GetX();
+    y = stack->GetY();
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Cold Ray: a row of rings
+// ------------------------------------------------------------------------------------------------
+struct Point
+{
+    INT32 x, y;
+};
+
+bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
+{
+    const ColdRaySettings &s = settings.coldRay;
+    char text[384];
+    H3LoadedDef *def = H3LoadedDef::Load(s.def);
+    if (!def)
+    {
+        std::snprintf(text, sizeof(text), "cold ray: DEF \"%s\" not found, the game's own missile is shown", s.def);
+        LogOnce(2, "ColdRay", text);
+        return false;
+    }
+    const INT32 frames = GroupFrames(def, 0);
+    Area area;
+    if (frames <= 0 || !BattlefieldArea(combat, area))
+    {
+        std::snprintf(text, sizeof(text), "cold ray: DEF \"%s\" has no frames in group 0 or the screen is not known",
+                      s.def);
+        LogOnce(4, "ColdRay", text);
+        def->Dereference();
+        return false;
+    }
+    ScreenBuffer screen;
+    const bool haveScreen = GameScreen(screen);
+    const bool windowOffset = s.addWindowOffset != FALSE;
+    if (!windowOffset && !haveScreen)
+    {
+        LogOnce(32, "ColdRay", "cold ray: the screen buffer is not known, the game's own missile is shown");
+        def->Dereference();
+        return false;
+    }
+
+    // Moves the whole row (cold_ray.shift_x / shift_y), for fine tuning.
+    fromX += s.shiftX;
+    toX += s.shiftX;
+    fromY += s.shiftY;
+    toY += s.shiftY;
+
+    // Ring centres from the hand to the target, both ends included, about `spacing` apart.
+    const double dx = double(toX - fromX);
+    const double dy = double(toY - fromY);
+    const double distance = std::sqrt(dx * dx + dy * dy);
+    const double skip = (std::min)(double(s.skipStart), distance);
+    std::vector<Point> rings;
+    if (distance - skip < 1.0)
+        rings.push_back(Point{toX, toY});
+    else
+    {
+        const INT32 steps = Limit(Round((distance - skip) / double(s.spacing)), 1, 200);
+        for (INT32 i = 0; i <= steps; ++i)
+        {
+            const double part = (skip + (distance - skip) * double(i) / double(steps)) / distance;
+            rings.push_back(Point{fromX + Round(dx * part), fromY + Round(dy * part)});
+        }
+    }
+
+    const INT32 count = INT32(rings.size());
+    const bool byDistance = s.sizeByDistance != FALSE;
+    const bool growIn = s.growIn != FALSE;
+
+    // The DEF frame (size) of each ring with size_by_distance: ring 0 (at the hand) the first frame, the last ring
+    // (at the target) the last frame, the rings between them in proportion to their place on the line.
+    std::vector<INT32> sizeFrame(size_t(count), frames - 1);
+    if (count > 1)
+        for (INT32 i = 0; i < count; ++i)
+            sizeFrame[size_t(i)] = Limit(Round(double(frames - 1) * double(i) / double(count - 1)), 0, frames - 1);
+
+    // Ring i appears at picture (i / ringsPerStep) * spawnEvery.
+    //   size_by_distance, grow_in = 0: it shows its own size at once.
+    //   size_by_distance, grow_in = 1: it grows from the first frame up to its own size, one frame per picture.
+    //   size_by_distance = 0 (old way): it plays all frames of the DEF where it appears.
+    const INT32 lastAppears = ((count - 1) / s.ringsPerStep) * s.spawnEvery;
+    INT32 total = 0;
+    if (byDistance)
+        total = lastAppears + (growIn ? frames : 1) + s.endHold;
+    else
+        total = lastAppears + frames + s.endHold;
+    const bool mirror = s.mirrorLeft && toX < fromX;
+    const INT32 halfW = def->widthDEF / 2;
+    const INT32 halfH = def->heightDEF / 2;
+
+    std::snprintf(text, sizeof(text),
+                  "cold ray: spell %d, %d rings of \"%s\" (%d frames, %dx%d) from %d,%d to %d,%d; combat window at "
+                  "%d,%d, screen %dx%d; %s; %s",
+                  cast.spell, count, s.def, frames, INT32(def->widthDEF), INT32(def->heightDEF), fromX, fromY, toX,
+                  toY, area.left + area.shiftX, area.top + area.shiftY, haveScreen ? screen.width : 0,
+                  haveScreen ? screen.height : 0,
+                  windowOffset ? "window position added by the plugin" : "drawn like the game",
+                  byDistance ? (growIn ? "size by distance, growing in" : "size by distance") : "every ring grows");
+    LogPlay(text);
+
+    for (INT32 t = 0; t < total; ++t)
+    {
+        // The game's steps for a spell animation (0x496590): battlefield into the screen buffer with the frame
+        // timing, the pictures on top, then the battlefield onto the screen.
+        Redraw(combat, 0, s.frameMs, 1);
+        BattlefieldArea(combat, area);
+        if (!windowOffset)
+            GameScreen(screen);
+        for (INT32 i = 0; i < count; ++i)
+        {
+            const INT32 age = t - (i / s.ringsPerStep) * s.spawnEvery;
+            if (age < 0)
+                break; // the rings further on have not appeared yet
+            if (s.ringLife > 0 && age >= s.ringLife)
+                continue;
+            INT32 frame = 0;
+            if (byDistance)
+                frame = growIn ? (std::min)(age, sizeFrame[size_t(i)]) : sizeFrame[size_t(i)];
+            else
+                frame = (std::min)(age, frames - 1);
+            const INT32 x = rings[size_t(i)].x - halfW;
+            const INT32 y = rings[size_t(i)].y - halfH;
+            if (windowOffset)
+                DrawDef(area, def, frame, x, y, mirror, s.transparent != FALSE);
+            else
+                DrawRing(screen, def, frame, x, y, mirror, s.transparent != FALSE);
+        }
+        ShowArea(area);
+        if (!windowOffset)
+            ShowCorner(area, screen);
+    }
+    Redraw(combat, 1, 0, 0);
+    def->Dereference();
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Lightning: a bolt from the hand
+// ------------------------------------------------------------------------------------------------
+// doBolt(handleResets, sourceX, sourceY, destX, destY, splitFrequency, maxSplitLength, startThickness, endThickness,
+//        color, angleDistortMin, angleDistortMax, segmentLength, drawsPerSegment, distortAlways, delay,
+//        flashLighten). Chain Lightning calls it as (0, from, to, 0, 80, 9, 2, 0x131, 10, 80, segment,
+//        (segment > 20) + 2, 0, 0, 0) with segment = distance / 10 limited to 8..30, waits 100 ms times the speed
+//        factor and redraws. handleResets = 1 would also finish the acting stack's attack animation: not wanted here.
+void PlayLightning(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
+{
+    const LightningSettings &s = settings.lightning;
+    const double dx = double(toX - fromX);
+    const double dy = double(toY - fromY);
+    const INT32 segment = Limit(INT32(std::sqrt(dx * dx + dy * dy)) / 10, 8, 30);
+
+    char text[192];
+    std::snprintf(text, sizeof(text), "lightning: spell %d from %d,%d to %d,%d, colour %d, thickness %d -> %d",
+                  cast.spell, fromX, fromY, toX, toY, s.color, s.startThickness, s.endThickness);
+    LogPlay(text);
+
+    for (INT32 flash = 0; flash < s.flashes; ++flash)
+    {
+        THISCALL_18(void, DO_BOLT, combat, 0, fromX, fromY, toX, toY, s.forks, s.forkLength, s.startThickness,
+                    s.endThickness, s.color, s.distortMin, s.distortMax, segment, (segment > 20) + 2, 0, s.drawDelay,
+                    0);
+        Wait(ScaledDelay(s.holdMs));
+        Redraw(combat, 1, 0, 0); // takes the bolt off
+        if (flash + 1 < s.flashes)
+            Wait(ScaledDelay(s.gapMs));
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Death Ripple: the battlefield bends like water
+// ------------------------------------------------------------------------------------------------
+// One row of the saved picture, moved `shift` pixels to the right (left when negative); the uncovered edge repeats
+// the edge pixel.
+void ShiftRow(PUINT8 dst, const UINT8 *src, INT32 width, INT32 shift, INT32 pixelSize)
+{
+    shift = Limit(shift, -(width - 1), width - 1);
+    if (shift > 0)
+    {
+        std::memcpy(dst + shift * pixelSize, src, size_t(width - shift) * pixelSize);
+        for (INT32 x = 0; x < shift; ++x)
+            std::memcpy(dst + x * pixelSize, src, pixelSize);
+    }
+    else if (shift < 0)
+    {
+        const INT32 left = -shift;
+        std::memcpy(dst, src + left * pixelSize, size_t(width - left) * pixelSize);
+        for (INT32 x = width - left; x < width; ++x)
+            std::memcpy(dst + x * pixelSize, src + (width - 1) * pixelSize, pixelSize);
+    }
+    else
+        std::memcpy(dst, src, size_t(width) * pixelSize);
+}
+
+void PlayRipple(H3CombatManager *combat)
+{
+    const RippleSettings &s = settings.ripple;
+    Redraw(combat, 0, 0, 0); // the battlefield as it is now, into the buffer only
+    BattleCanvas canvas;
+    if (!FindBattleCanvas(combat, canvas))
+    {
+        LogOnce(8, "Ripple", "death ripple: the screen layout is not known, the wave is left out");
+        return;
+    }
+    struct
+    {
+        PUINT8 base;
+        INT32 pitch;
+    } area = {canvas.base + canvas.top * canvas.pitch + canvas.left * canvas.pixelSize, canvas.pitch};
+    const INT32 width = canvas.right - canvas.left;
+    const INT32 height = canvas.bottom - canvas.top;
+    const INT32 pixelSize = canvas.pixelSize;
+    const size_t rowBytes = size_t(width) * pixelSize;
+
+    // The picture of the battlefield; the wave moves its pixels and puts it back at the end.
+    std::vector<UINT8> saved(rowBytes * size_t(height));
+    for (INT32 row = 0; row < height; ++row)
+        std::memcpy(&saved[row * rowBytes], area.base + row * area.pitch, rowBytes);
+
+    char text[200];
+    std::snprintf(text, sizeof(text),
+                  "death ripple: spell %d, %d pictures, %dx%d, battlefield at %d,%d of the buffer (background "
+                  "matches: corner %d, window %d of %d), %d bytes per pixel",
+                  cast.spell, s.frames, width, height, canvas.offsetX, canvas.offsetY, canvas.matchesCorner,
+                  canvas.matchesWindow, canvas.samples, pixelSize);
+    LogPlay(text);
+
+    std::vector<INT32> rowShift(height);
+    std::vector<INT32> columnShift(width);
+    for (INT32 f = 0; f < s.frames; ++f)
+    {
+        const double progress = (double(f) + 0.5) / double(s.frames);
+        const double envelope = std::sin(PI * progress); // calm -> strongest -> calm
+        const double phase = 2.0 * PI * double(s.waves) * progress;
+        for (INT32 row = 0; row < height; ++row)
+            rowShift[row] = Round(double(s.amplitude) * envelope *
+                                  std::sin(2.0 * PI * double(row) / double(s.wavelength) - phase));
+        if (s.vertical == 0)
+        {
+            for (INT32 row = 0; row < height; ++row)
+                ShiftRow(area.base + row * area.pitch, &saved[row * rowBytes], width, rowShift[row], pixelSize);
+        }
+        else
+        {
+            for (INT32 column = 0; column < width; ++column)
+                columnShift[column] = Round(double(s.vertical) * envelope *
+                                            std::sin(2.0 * PI * double(column) / double(s.wavelength) - phase));
+            for (INT32 row = 0; row < height; ++row)
+            {
+                PUINT8 dst = area.base + row * area.pitch;
+                for (INT32 column = 0; column < width; ++column)
+                {
+                    const INT32 fromColumn = Limit(column - rowShift[row], 0, width - 1);
+                    const INT32 fromRow = Limit(row - columnShift[column], 0, height - 1);
+                    std::memcpy(dst + column * pixelSize, &saved[fromRow * rowBytes + fromColumn * pixelSize],
+                                pixelSize);
+                }
+            }
+        }
+        ShowBattlefield(combat);
+        Wait(ScaledDelay(s.frameMs));
+    }
+
+    for (INT32 row = 0; row < height; ++row)
+        std::memcpy(area.base + row * area.pitch, &saved[row * rowBytes], rowBytes);
+    ShowBattlefield(combat);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Good luck: the Heroes II rainbow
+// ------------------------------------------------------------------------------------------------
+// The shape follows the original game as measured by the fheroes2 project (Battle::Interface::RedrawActionLuck,
+// "in the original game the threshold is about 140 pixels"). A band `thickness` pixels wide (15 in Heroes II) lands on
+// the lucky stack at D (the middle of the stack moved by end_offset); L is the length of the rainbow.
+//
+// From the top (D lower than top_threshold): it leaves the top of the battlefield `ascend` pixels to one side of the
+// stack, comes down in an arc that swings a little past the stack (`descend` pixels) and bends back onto it.
+//   L = D.y - top,  ascend = (0.4845 L + 156.2) * spread%,  descend = max(1, 0.0342 L - 4.868),  bend = 0.8524 L + 17.7
+//   sideways distance from the stack at depth y (0 at the top):
+//     above the bend  (ascend + descend) * (0.84 s^2 + 0.16 s^10) - descend,   s = (bend - y) / bend
+//     below the bend  descend * u^2 - descend,                                  u = (y - bend) / (L - bend)
+//   The attacker's rainbow comes from the left, the defender's from the right; when there is no room on that side, from
+//   the other one. It is drawn row by row, `thickness` pixels across each row.
+// From the side (D higher up): it comes in from the edge of the battlefield on that side, rising 75 pixels above the
+// stack and coming down onto it.
+//   L = distance from the edge,  descend = max(1, 0.1233 L + 0.7555),  bend = 0.6498 L + 11.167 from the edge
+//   height above the band's line at distance x from the edge:
+//     before the bend (descend + 75) * s^2,                      s = (bend - x) / bend
+//     after the bend  descend * (0.5 u^2 + 0.5 u^5),             u = (x - bend) / (L - bend)
+//   with the band's top edge at max(10, D.y - descend) + that value; drawn column by column, `thickness` pixels down.
+// Either way it appears from its start to the stack over grow_frames pictures, stays, and fades.
+struct RainbowPixel
+{
+    INT16 x, y;     // battlefield coordinates
+    UINT8 shade;    // 0 .. thickness - 1 across the band (0 = red side)
+    UINT16 order;   // place along the rainbow: 0 at its start, 65535 at the stack
+};
+
+bool PlayRainbow(H3CombatManager *combat, const H3CombatCreature *target)
+{
+    const RainbowSettings &s = settings.rainbow;
+    const INT32 *rect = reinterpret_cast<const INT32 *>(BATTLE_RECT);
+    const INT32 left = rect[0], top = rect[1], right = rect[2], bottom = rect[3];
+    if (right <= left || bottom <= top)
+        return false;
+    const INT32 thickness = s.thickness;
+    const INT32 dX = Limit(target->GetX() + s.endOffsetX, left, right);
+    const INT32 dY = Limit(target->GetY() + s.endOffsetY, top, bottom);
+
+    // Heroes II: attacker from the left, defender from the right.
+    bool fromRight = s.startSide == 0 ? Field<INT32>(target, ST_SIDE) == 1 : s.startSide > 0;
+    const bool fromTop = dY > top + s.topThreshold;
+    std::vector<RainbowPixel> pixels;
+
+    if (fromTop)
+    {
+        const double length = double(dY - top);
+        const double ascend = (0.4845 * length + 156.2) * double(s.spread) / 100.0;
+        const double descend = (std::max)(1.0, 0.0342 * length - 4.868);
+        const double bend = (std::min)(0.8524 * length + 17.7, length - 1.0);
+        // No room on that side: the other side (only when the default side was taken).
+        const double room = fromRight ? double(right - dX) : double(dX - left);
+        if (s.startSide == 0 && room + thickness / 2 < ascend)
+            fromRight = !fromRight;
+        const double direction = fromRight ? 1.0 : -1.0;
+        pixels.reserve(size_t(length + 1.0) * size_t(thickness));
+        for (INT32 y = top; y <= dY; ++y)
+        {
+            const double depth = double(y - top);
+            double offset;
+            if (depth < bend && bend > 0.0)
+            {
+                const double k = (bend - depth) / bend;
+                const double k2 = k * k;
+                const double k10 = k2 * k2 * k2 * k2 * k2;
+                offset = (ascend + descend) * (0.84 * k2 + 0.16 * k10) - descend;
+            }
+            else
+            {
+                const double u = length > bend ? (depth - bend) / (length - bend) : 1.0;
+                offset = descend * u * u - descend;
+            }
+            const INT32 first = Round(double(dX) + direction * offset - double(thickness) / 2.0);
+            const UINT16 order = UINT16(Limit(Round(depth / (length > 0.0 ? length : 1.0) * 65535.0), 0, 65535));
+            for (INT32 k = 0; k < thickness; ++k)
+            {
+                const INT32 x = first + k;
+                if (x < left || x > right)
+                    continue;
+                RainbowPixel pixel;
+                pixel.x = INT16(x);
+                pixel.y = INT16(y);
+                pixel.shade = UINT8(fromRight ? k : thickness - 1 - k);
+                pixel.order = order;
+                pixels.push_back(pixel);
+            }
+        }
+    }
+    else
+    {
+        const INT32 edge = fromRight ? right : left;
+        const double length = double(fromRight ? right - dX : dX - left);
+        if (length < 1.0)
+            return false;
+        const double descend = (std::max)(1.0, 0.1233 * length + 0.7555);
+        const double bend = (std::min)(0.6498 * length + 11.167, length - 1.0);
+        const double rise = 75.0 * double(s.spread) / 100.0;
+        const INT32 lineTop = (std::max)(top + 10, Round(double(dY) - descend));
+        pixels.reserve(size_t(length + 1.0) * size_t(thickness));
+        for (INT32 i = 0; i <= INT32(length); ++i)
+        {
+            const double along = double(i);
+            double height;
+            if (along < bend && bend > 0.0)
+            {
+                const double k = (bend - along) / bend;
+                height = (descend + rise) * k * k;
+            }
+            else
+            {
+                const double u = length > bend ? (along - bend) / (length - bend) : 1.0;
+                height = descend * (0.5 * u * u + 0.5 * u * u * u * u * u);
+            }
+            const INT32 x = fromRight ? edge - i : edge + i;
+            const INT32 first = lineTop + Round(height);
+            const UINT16 order = UINT16(Limit(Round(along / length * 65535.0), 0, 65535));
+            for (INT32 k = 0; k < thickness; ++k)
+            {
+                const INT32 y = first + k;
+                if (y < top || y > bottom || x < left || x > right)
+                    continue;
+                RainbowPixel pixel;
+                pixel.x = INT16(x);
+                pixel.y = INT16(y);
+                pixel.shade = UINT8(k);
+                pixel.order = order;
+                pixels.push_back(pixel);
+            }
+        }
+    }
+    if (pixels.empty())
+        return false;
+
+    // First picture: the battlefield into the buffer with the frame timing, then the rainbow on it.
+    Redraw(combat, 0, s.frameMs, 1);
+    BattleCanvas canvas;
+    if (!FindBattleCanvas(combat, canvas))
+    {
+        LogOnce(64, "Rainbow", "luck rainbow: the screen layout is not known, the game's own animation is shown");
+        return false;
+    }
+
+    // Colours across the band: red .. violet, blended between seven anchors.
+    static const UINT8 RAINBOW[7][3] = {{235, 40, 40},  {250, 140, 30}, {250, 230, 60}, {70, 200, 70},
+                                        {60, 150, 245}, {80, 70, 210},  {160, 70, 210}};
+    std::vector<UINT> colour(static_cast<size_t>(thickness));
+    for (INT32 k = 0; k < thickness; ++k)
+    {
+        const double place = thickness > 1 ? double(k) * 6.0 / double(thickness - 1) : 0.0;
+        const INT32 a = Limit(INT32(place), 0, 5);
+        const double f = place - double(a);
+        INT32 rgb[3];
+        for (INT32 c = 0; c < 3; ++c)
+            rgb[c] = Round(double(RAINBOW[a][c]) * (1.0 - f) + double(RAINBOW[a + 1][c]) * f);
+        colour[size_t(k)] = MakeColour(rgb[0], rgb[1], rgb[2], canvas.pixelSize);
+    }
+
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  "luck rainbow: stack at %d,%d (side %d), lands at %d,%d, %s %s, %d pixels; battlefield at %d,%d "
+                  "of the buffer (background matches: corner %d, window %d of %d)",
+                  target->GetX(), target->GetY(), Field<INT32>(target, ST_SIDE), dX, dY,
+                  fromTop ? "from the top," : "from the side,", fromRight ? "right" : "left", INT32(pixels.size()),
+                  canvas.offsetX, canvas.offsetY, canvas.matchesCorner, canvas.matchesWindow, canvas.samples);
+    LogPlay(text);
+
+    const INT32 total = s.growFrames + s.holdFrames + s.fadeFrames;
+    const INT32 fullAlpha = Limit(s.alpha * 256 / 100, 1, 256);
+    for (INT32 f = 0; f < total; ++f)
+    {
+        if (f > 0)
+            Redraw(combat, 0, s.frameMs, 1);
+        double reach = 1.0;
+        INT32 alpha = fullAlpha;
+        if (f < s.growFrames)
+            reach = double(f + 1) / double(s.growFrames);
+        else if (f >= s.growFrames + s.holdFrames)
+        {
+            const INT32 k = f - s.growFrames - s.holdFrames + 1;
+            alpha = fullAlpha * (s.fadeFrames + 1 - k) / (s.fadeFrames + 1);
+        }
+        const UINT32 limit = UINT32(reach * 65535.0 + 0.5);
+        for (const RainbowPixel &p : pixels)
+        {
+            if (p.order > limit)
+                break;
+            if (p.x < canvas.left || p.x >= canvas.right || p.y < canvas.top || p.y >= canvas.bottom)
+                continue;
+            UINT8 *at = canvas.base + p.y * canvas.pitch + p.x * canvas.pixelSize;
+            WritePixel(at, canvas.pixelSize,
+                       Blend(ReadPixel(at, canvas.pixelSize), colour[p.shade], alpha, canvas.pixelSize));
+        }
+        ShowBattlefield(combat);
+    }
+    Redraw(combat, 1, 0, 0);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Hooks
+// ------------------------------------------------------------------------------------------------
+// combatManager::castSpell: every cast goes through here (hero, AI, creatures, artifacts, ERM).
+void __stdcall CastSpellHook(HiHook *hook, H3CombatManager *combat, INT32 spell, INT32 hex, INT32 casterKind,
+                             INT32 hex2, INT32 mastery, INT32 power)
+{
+    const CastContext outer = cast;
+    cast.active = true;
+    cast.spell = spell;
+    cast.casterKind = casterKind;
+    cast.side = combat ? Field<INT32>(combat, CM_CURRENT_SIDE) : 0;
+    THISCALL_7(void, hook->GetDefaultFunc(), combat, spell, hex, casterKind, hex2, mastery, power);
+    cast = outer;
+}
+
+bool WantsColdRay(H3CombatManager *combat)
+{
+    return cast.active && !busy && settings.coldRay.enabled && settings.coldRay.spells.Has(cast.spell) &&
+           CanAnimate(combat);
+}
+
+// combatManager::shootAnimatedMissile(startX, startY, destX, destY, nsprites, angles, fileNames)
+void __stdcall MissileHook(HiHook *hook, H3CombatManager *combat, INT32 startX, INT32 startY, INT32 destX,
+                           INT32 destY, INT32 sprites, const float *angles, const char *const *fileNames)
+{
+    if (WantsColdRay(combat))
+    {
+        INT32 x = startX;
+        INT32 y = startY;
+        if (IsHeroCaster(cast.casterKind))
+            ApplyHandOffset(cast.side, x, y);
+        bool played;
+        {
+            BusyGuard guard;
+            played = PlayColdRay(combat, x, y, destX, destY);
+        }
+        if (played)
+            return;
+    }
+    THISCALL_8(void, hook->GetDefaultFunc(), combat, startX, startY, destX, destY, sprites, angles, fileNames);
+}
+
+bool lightningOn = false; // set by Install when doBolt is the known code
+
+bool WantsLightning(H3CombatManager *combat, INT32 effect, const H3CombatCreature *target)
+{
+    if (!target || !cast.active || busy || !lightningOn)
+        return false;
+    const bool bolt = effect == MAGIC_LIGHTNING_BOLT && settings.lightning.spells.Has(cast.spell);
+    const bool chain = effect == MAGIC_CHAIN_LIGHTNING_BOLT && cast.spell == SPELL_CHAIN_LIGHTNING &&
+                       settings.lightning.chainLightning;
+    return (bolt || chain) && CanAnimate(combat);
+}
+
+// Good luck (army::checkLuck) plays the Fortune animation outside castSpell; the Fortune spell inside it.
+bool WantsRainbow(H3CombatManager *combat, INT32 effect, const H3CombatCreature *target)
+{
+    return effect == MAGIC_FORTUNE && target && !busy && settings.rainbow.enabled &&
+           (!cast.active || settings.rainbow.fortuneSpell) && CanAnimate(combat);
+}
+
+// combatManager::spellEffect(effect, target, delay, doWince): one spell animation on one stack.
+void __stdcall SpellEffectHook(HiHook *hook, H3CombatManager *combat, INT32 effect, H3CombatCreature *target,
+                               INT32 delay, INT32 doWince)
+{
+    if (WantsRainbow(combat, effect, target))
+    {
+        bool played;
+        {
+            BusyGuard guard;
+            played = PlayRainbow(combat, target);
+        }
+        if (played && !settings.rainbow.playOriginal)
+            return;
+    }
+    if (WantsLightning(combat, effect, target))
+    {
+        INT32 x = 0;
+        INT32 y = 0;
+        if (CasterPoint(combat, x, y))
+        {
+            {
+                BusyGuard guard;
+                PlayLightning(combat, x, y, target->GetX(), target->GetY());
+            }
+            if (!settings.lightning.playOriginal)
+                return;
+        }
+        else
+            LogOnce(16, "Lightning", "lightning: the caster was not found, the game's own animation is shown");
+    }
+    THISCALL_5(void, hook->GetDefaultFunc(), combat, effect, target, delay, doWince);
+}
+
+// combatManager::showMassSpell(effected, effect, showWince): the DEF on every stack the spell hit.
+void __stdcall MassSpellHook(HiHook *hook, H3CombatManager *combat, void *effected, INT32 effect, INT32 showWince)
+{
+    if (cast.active && !busy && settings.ripple.enabled && settings.ripple.spells.Has(cast.spell) &&
+        CanAnimate(combat))
+    {
+        BusyGuard guard;
+        PlayRipple(combat);
+    }
+    THISCALL_4(void, hook->GetDefaultFunc(), combat, effected, effect, showWince);
+}
+
+bool Near(float a, float b)
+{
+    return std::fabs(a - b) < 0.0005f;
+}
+
+// TPalette16::AdjustHSV: only the call with the clone's values (army::drawToBuffer) is changed.
+void __stdcall AdjustHsvHook(HiHook *hook, void *palette, float hue, float hueAdjust, float saturation, float value)
+{
+    if (Near(hue, 0.67f) && Near(hueAdjust, 1.0f) && Near(saturation, 2.0f) && Near(value, 2.0f))
+    {
+        const CloneSettings &c = settings.clone;
+        hue = c.hue < 0 ? 0.0f : float(c.hue) / 360.0f;
+        hueAdjust = c.hue < 0 ? -1.0f : float(c.hueStrength) / 100.0f;
+        saturation = float(c.saturation) / 100.0f;
+        value = float(c.brightness) / 100.0f;
+    }
+    THISCALL_5(void, hook->GetDefaultFunc(), palette, hue, hueAdjust, saturation, value);
+}
+
+void LogSpells(LPCSTR name, BOOL enabled, const SpellList &spells, char *text, size_t size)
+{
+    size_t used = std::snprintf(text, size, "%s: %s, spells", name, enabled ? "on" : "off");
+    for (const INT32 id : spells.ids)
+        if (used < size)
+            used += std::snprintf(text + used, size - used, " %d", id);
+}
+} // namespace
+
+void Install(PatcherInstance *patcher)
+{
+    static bool installed = false;
+    if (installed || !patcher)
+        return;
+    installed = true;
+
+    settings.Load();
+    if (!settings.enabled)
+    {
+        Log("Init", "disabled (spell_effects.enabled = 0)");
+        return;
+    }
+
+    // castSpell must be the function the plugin expects: it calls all three drawing functions.
+    const INT32 missileCalls = CountCalls(CAST_SPELL, CAST_SPELL_SIZE, SHOOT_ANIMATED_MISSILE);
+    const INT32 effectCalls = CountCalls(CAST_SPELL, CAST_SPELL_SIZE, SPELL_EFFECT_ON_STACK);
+    const INT32 massCalls = CountCalls(CAST_SPELL, CAST_SPELL_SIZE, SHOW_MASS_SPELL);
+    const bool boltKnown = SpeedTableReadMatches(DO_BOLT_SPEED_READ);
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  "castSpell 0x%X calls: shootAnimatedMissile %d, spellEffect %d, showMassSpell %d; doBolt %s",
+                  CAST_SPELL, missileCalls, effectCalls, massCalls, boltKnown ? "known" : "NOT the known code");
+    Log("Init", text);
+
+    const bool coldRay = settings.coldRay.enabled && missileCalls > 0;
+    const bool lightning = settings.lightning.enabled && effectCalls > 0 && boltKnown;
+    lightningOn = lightning;
+    const bool ripple = settings.ripple.enabled && massCalls > 0;
+
+    LogSpells("cold ray", coldRay, settings.coldRay.spells, text, sizeof(text));
+    Log("Init", text);
+    LogSpells("lightning", lightning, settings.lightning.spells, text, sizeof(text));
+    Log("Init", text);
+    LogSpells("death ripple", ripple, settings.ripple.spells, text, sizeof(text));
+    Log("Init", text);
+
+    // The clone tint: army::drawToBuffer calls AdjustHSV twice (Bloodlust red, Clone blue).
+    const INT32 hsvCalls = CountCalls(DRAW_STACK, DRAW_STACK_SIZE, PALETTE_ADJUST_HSV);
+    const bool clone = settings.clone.enabled && hsvCalls > 0;
+    std::snprintf(text, sizeof(text), "clone colours: %s (drawToBuffer calls AdjustHSV %d times), hue %d, saturation %d, "
+                  "brightness %d", clone ? "on" : "off", hsvCalls, settings.clone.hue, settings.clone.saturation,
+                  settings.clone.brightness);
+    Log("Init", text);
+    if (clone)
+        patcher->WriteHiHook(PALETTE_ADJUST_HSV, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(AdjustHsvHook));
+
+    // Good luck: spellEffect(18, attacker) from the attack code; the same function lightning uses.
+    const bool rainbow = settings.rainbow.enabled && effectCalls > 0;
+    std::snprintf(text, sizeof(text), "luck rainbow: %s", rainbow ? "on" : "off");
+    Log("Init", text);
+
+    if (!coldRay && !lightning && !ripple && !rainbow)
+        return;
+    // Also for the rainbow alone: inside castSpell the Fortune animation belongs to the Fortune spell.
+    patcher->WriteHiHook(CAST_SPELL, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(CastSpellHook));
+    if (coldRay)
+        patcher->WriteHiHook(SHOOT_ANIMATED_MISSILE, SPLICE_, EXTENDED_, THISCALL_,
+                             reinterpret_cast<void *>(MissileHook));
+    if (lightning || rainbow)
+        patcher->WriteHiHook(SPELL_EFFECT_ON_STACK, SPLICE_, EXTENDED_, THISCALL_,
+                             reinterpret_cast<void *>(SpellEffectHook));
+    if (ripple)
+        patcher->WriteHiHook(SHOW_MASS_SPELL, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(MassSpellHook));
+}
+} // namespace spell_effects

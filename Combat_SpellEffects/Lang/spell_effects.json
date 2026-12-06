@@ -1,0 +1,76 @@
+{
+  "spell_effects": {
+    "enabled": 1,
+    "hand_offset_x": 0,
+    "hand_offset_y": 0,
+    "cold_ray": {
+      "enabled": 1,
+      "spells": "16",
+      "def": "ColdRing.def",
+      "ring_spacing": 26,
+      "skip_start": 0,
+      "spawn_every": 1,
+      "rings_per_step": 1,
+      "frame_ms": 40,
+      "ring_life": 0,
+      "end_hold": 3,
+      "transparent": 0,
+      "mirror_left": 1,
+      "size_by_distance": 1,
+      "grow_in": 0,
+      "shift_x": 0,
+      "shift_y": 0,
+      "add_window_offset": 0
+    },
+    "lightning": {
+      "enabled": 1,
+      "spells": "17",
+      "chain_lightning": 0,
+      "color": 305,
+      "start_thickness": 9,
+      "end_thickness": 3,
+      "forks": 0,
+      "fork_length": 80,
+      "distort_min": 10,
+      "distort_max": 80,
+      "draw_delay": 0,
+      "hold_ms": 150,
+      "flashes": 1,
+      "gap_ms": 40,
+      "play_original": 0
+    },
+    "death_ripple": {
+      "enabled": 1,
+      "spells": "24",
+      "frames": 24,
+      "frame_ms": 40,
+      "amplitude": 10,
+      "vertical_amplitude": 0,
+      "wavelength": 48,
+      "waves": 2
+    },
+    "clone": {
+      "enabled": 1,
+      "hue": -1,
+      "hue_strength": 100,
+      "saturation": 80,
+      "brightness": 170
+    },
+    "luck_rainbow": {
+      "enabled": 1,
+      "thickness": 15,
+      "alpha": 90,
+      "start_side": 0,
+      "spread": 100,
+      "top_threshold": 140,
+      "end_offset_x": 0,
+      "end_offset_y": -25,
+      "grow_frames": 30,
+      "hold_frames": 12,
+      "fade_frames": 4,
+      "frame_ms": 35,
+      "play_original": 0,
+      "fortune_spell": 0
+    }
+  }
+}
