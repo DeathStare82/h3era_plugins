@@ -15,6 +15,7 @@ static _ERH_(OnAfterWog)
     mvb::InstallRuleHooks(_PI);
     mvb::InstallExtraHooks(_PI);
     mvb::InstallAbilityHooks(_PI);
+    mvb::InstallAiHooks(_PI);
 }
 
 static _ERH_(OnGameLeave)
@@ -41,6 +42,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             mvb::RegisterRules();
             mvb::RegisterExtras();
             mvb::RegisterAbilities();
+            mvb::RegisterAi();
         }
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:

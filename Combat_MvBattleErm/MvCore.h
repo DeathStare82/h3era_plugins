@@ -10,7 +10,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 13;
+constexpr INT32 PLUGIN_VERSION = 15;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -211,7 +211,10 @@ enum HookBit : UINT
     HOOK_AREA_SHOT = 1 << 23,       // fire / death cloud / physical area shots
     HOOK_ENCHANTER_MISSILE = 1 << 24, // the Enchanters' ray of light as a shot's flight
     HOOK_PARTIAL_RAISE = 1 << 25,     // resurrection below one whole creature
-    HOOK_ALL = (1 << 26) - 1,
+    HOOK_AI_VALUE = 1 << 26,          // the combat AI's value of a stack (MVB_SetAIValue)
+    HOOK_AI_SHOOTER_TARGET = 1 << 27, // AI shooters shoot priority targets first (MVB_SetAITarget)
+    HOOK_AI_MELEE_TARGET = 1 << 28,   // AI melee stacks attack priority targets first (MVB_SetAITarget)
+    HOOK_ALL = (1 << 29) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
@@ -233,6 +236,7 @@ bool PlayStackGroup(H3CombatManager *combat, H3CombatCreature *stack, INT32 grou
 // Module entry points
 void RegisterAnimations();
 void ResetAnimationQueues();
+void ResetAnimationGame(); // missile flight settings of MVB_SetMissileFlight
 void RegisterStackFunctions();
 void RegisterRules();
 void InstallRuleHooks(PatcherInstance *pi);
@@ -245,6 +249,10 @@ void RegisterAbilities();
 void InstallAbilityHooks(PatcherInstance *pi);
 void ResetAbilityBattle();
 void ResetAbilityGame();
+void RegisterAi();
+void InstallAiHooks(PatcherInstance *pi);
+void ResetAiBattle();
+void ResetAiGame();
 void ResetBattleState(); // per battle data (stack flags, queues)
 void ResetGameState();   // per game data (creature type settings)
 } // namespace mvb

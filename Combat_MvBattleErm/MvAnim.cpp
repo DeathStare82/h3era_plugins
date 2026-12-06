@@ -2,6 +2,7 @@
 #include "MvCore.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace mvb
@@ -13,6 +14,7 @@ constexpr INT32 HEX_CENTER_UP = 0x25;  // 0x496590 type 1: centre = square.y - 3
 constexpr INT32 DEFAULT_FRAME_DELAY = 100;
 constexpr INT32 DEFAULT_MISSILE_STEP = 40;  // 0x43F308: one step per 40 pixels
 constexpr INT32 DEFAULT_MISSILE_DELAY = 33; // 0x43F392: 33 ms per step (times the combat speed factor)
+constexpr INT32 RAY_STEP = 31;              // 0x467990: the animated missiles (Enchanters' ray) step 31 pixels
 constexpr INT32 GROUP_STANDING = 2;
 constexpr INT32 GROUP_HIT = 3;
 constexpr INT32 HERO_GROUP_CAST = 4;
@@ -432,6 +434,169 @@ void __stdcall OnStackDefPlay(Era::TEvent *)
 // Missiles
 // ------------------------------------------------------------------------------------------------
 
+// Flight settings. The defaults and the settings file are those of the Combat_SmoothMissiles plugin
+// (Lang/smooth_missiles.json), so MVB missiles fly like the game's own missiles do with that plugin:
+//   smooth_missiles.enabled / .mvb   0 = step by step as before (both must be 1 for smooth flight)
+//   smooth_missiles.max_speed        pixels per second at most (default 2000, 0 = no limit)
+//   smooth_missiles.min_frame_ms     shortest time between two pictures (default 4)
+// MVB_SetMissileFlight overrides them for the rest of the game; the last parameters of each missile function
+// (speed, frame ms, DEF frame ms) for that missile.
+struct FileFlight
+{
+    bool found = false; // at least one smooth_missiles key was read
+    bool enabled = true;
+    INT32 maxSpeed = 2000;
+    INT32 minFrameMs = 4;
+};
+
+INT32 Limit(INT32 value, INT32 low, INT32 high)
+{
+    return value < low ? low : value > high ? high : value;
+}
+
+const FileFlight &FileSettings()
+{
+    static FileFlight settings;
+    static bool loaded = false;
+    if (!loaded)
+    {
+        loaded = true;
+        bool found = false;
+        INT32 value = EraJS::readInt("smooth_missiles.enabled", found);
+        if (found)
+        {
+            settings.found = true;
+            settings.enabled = settings.enabled && value != 0;
+        }
+        value = EraJS::readInt("smooth_missiles.mvb", found);
+        if (found)
+        {
+            settings.found = true;
+            settings.enabled = settings.enabled && value != 0;
+        }
+        value = EraJS::readInt("smooth_missiles.max_speed", found);
+        if (found)
+        {
+            settings.found = true;
+            settings.maxSpeed = Limit(value, 0, 100000);
+        }
+        value = EraJS::readInt("smooth_missiles.min_frame_ms", found);
+        if (found)
+        {
+            settings.found = true;
+            settings.minFrameMs = Limit(value, 0, 100);
+        }
+    }
+    return settings;
+}
+
+// MVB_SetMissileFlight, kept until the game is left. 0 = the settings file (or the default).
+struct ErmFlight
+{
+    INT32 smooth = 0;   // 1 on, 2 off
+    INT32 maxSpeed = 0; // pixels per second, -1 = no limit
+    INT32 frameMs = 0;  // -1 = as often as possible
+    INT32 animMs = 0;   // ms per DEF frame of animated missiles (0 = one frame per step, as the game does)
+} ermFlight;
+
+// The last three parameters of each missile function: this missile only, 0 = as the settings above say.
+struct CallFlight
+{
+    INT32 speed = 0;   // pixels per second exactly, whatever the combat speed and max speed
+    INT32 frameMs = 0; // smooth flight with a picture every this many ms, -1 = as often as possible
+    INT32 animMs = 0;  // ms per DEF frame of animated missiles
+};
+
+// The x variables first, first + 1 and first + 2 of the call.
+CallFlight ReadCallFlight(INT32 first)
+{
+    CallFlight call;
+    call.speed = Limit(Arg(first), 0, 100000);
+    call.frameMs = Arg(first + 1) < 0 ? -1 : Limit(Arg(first + 1), 0, 1000);
+    call.animMs = Limit(Arg(first + 2), 0, 10000);
+    return call;
+}
+
+struct Flight
+{
+    bool smooth = true;
+    double maxSpeed = 0.0;   // pixels per second, 0 = no limit
+    double frameMs = 0.0;    // shortest time between two pictures
+    double animMs = 0.0;     // 0 = one DEF frame per step
+    double fixedSpeed = 0.0; // pixels per second
+};
+
+Flight ResolveFlight(const CallFlight &call)
+{
+    const FileFlight &file = FileSettings();
+    Flight flight;
+    flight.smooth = call.frameMs != 0 ? true
+                    : ermFlight.smooth == 1 ? true
+                    : ermFlight.smooth == 2 ? false
+                                            : file.enabled;
+    const INT32 maxSpeed = ermFlight.maxSpeed ? ermFlight.maxSpeed : file.maxSpeed;
+    flight.maxSpeed = maxSpeed > 0 ? double(maxSpeed) : 0.0;
+    const INT32 frameMs = call.frameMs ? call.frameMs : ermFlight.frameMs ? ermFlight.frameMs : file.minFrameMs;
+    flight.frameMs = frameMs > 0 ? double(frameMs) : 0.0;
+    const INT32 animMs = call.animMs > 0 ? call.animMs : ermFlight.animMs;
+    flight.animMs = animMs > 0 ? double(animMs) : 0.0;
+    flight.fixedSpeed = call.speed > 0 ? double(call.speed) : 0.0;
+    return flight;
+}
+
+// The combat speed factor of the game's missiles: the speed table army::animateMissile reads at 0x43F392
+// (fld dword ptr [eax*4 + table]). ERA_SystemOptionsExtension points that operand at its ten-speed table, the same
+// one 0x493FC0 uses. Falls back to the original three speeds.
+double SpeedFactor()
+{
+    constexpr UINT MISSILE_SPEED_TABLE_READ = 0x43F392;
+    const UINT8 *code = reinterpret_cast<const UINT8 *>(MISSILE_SPEED_TABLE_READ);
+    const INT32 speed = IntAt(adr::COMBAT_SPEED);
+    const bool known = ((code[0] == 0xD9 && code[1] == 0x04) || (code[0] == 0xD8 && code[1] == 0x0C)) &&
+                       (code[2] & 0xC7) == 0x85;
+    if (known && speed >= 0 && speed < 64)
+    {
+        const float *table = *reinterpret_cast<const float *const *>(MISSILE_SPEED_TABLE_READ + 3);
+        if (table && table[speed] >= 0.0f && table[speed] < 100.0f)
+            return table[speed];
+    }
+    return reinterpret_cast<const float *>(adr::COMBAT_SPEED_FACTOR)[speed >= 0 && speed <= 2 ? speed : 0];
+}
+
+double NowMs()
+{
+    static double msPerTick = 0.0;
+    if (msPerTick == 0.0)
+    {
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        msPerTick = 1000.0 / double(frequency.QuadPart);
+    }
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    return double(counter.QuadPart) * msPerTick;
+}
+
+// Waits the way the game does (messages and sound keep going), the last 2 ms on the clock.
+void WaitUntil(double time)
+{
+    for (;;)
+    {
+        const double left = time - NowMs();
+        if (left <= 0.0)
+            return;
+        if (left >= 2.0)
+            FASTCALL_1(void, fn::DELAY_MS, INT32(left) - 1);
+        else
+            Sleep(0);
+    }
+}
+
+INT32 RoundToInt(double value)
+{
+    return INT32(std::floor(value + 0.5));
+}
+
 // Frame for an angle (degrees, +90 = straight up, -90 = straight down), as 0x469540 picks a missile frame:
 // the first frame whose angle is closer than the next one. Angles come from cranim.txt of a creature type,
 // or are spread evenly from +90 (first frame) to -90 (last frame).
@@ -455,14 +620,12 @@ INT32 FrameForAngle(INT32 frames, float angle, INT32 angleCreature)
 
 // mode 0: frame by angle in group 0 (arrows, bolts); mode 1: frames of group 0 played in turn (fireballs, orbs);
 // mode 2: group by angle (group 0 = up ... last group = down), frames of that group played in turn.
-void FlyMissile(const char *function, H3CombatManager *combat, INT32 nameArg, INT32 fromX, INT32 fromY, INT32 toX,
-                INT32 toY, INT32 speed, INT32 delay, INT32 mode, INT32 angleCreature, INT32 soundArg)
+// speed = pixels per step, delay = ms per step before the combat speed: together they give the game-like flight
+// time; the flight settings above may lengthen it (max speed) or the call's speed replace it.
+void FlyLoadedMissile(H3CombatManager *combat, H3LoadedDef *def, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY,
+                      INT32 speed, INT32 delay, INT32 mode, INT32 angleCreature, const char *sound,
+                      const CallFlight &call)
 {
-    if (!combat || animating || !CanAnimate(combat))
-        return;
-    H3LoadedDef *def = LoadDef(function, nameArg);
-    if (!def)
-        return;
     AnimGuard guard;
     speed = OrDefault(speed, DEFAULT_MISSILE_STEP);
     delay = OrDefault(delay, DEFAULT_MISSILE_DELAY);
@@ -486,17 +649,85 @@ void FlyMissile(const char *function, H3CombatManager *combat, INT32 nameArg, IN
     const INT32 width = def->widthDEF;
     const INT32 height = def->heightDEF;
 
-    PlaySoundName(ErmString(soundArg));
-    for (INT32 step = 0; step <= steps; ++step)
+    // The plain loop below waits delay ms per step and 0x493FC0 scales that by the combat speed.
+    const Flight flight = ResolveFlight(call);
+    double total = double(delay) * SpeedFactor() * steps;
+    if (flight.fixedSpeed > 0.0)
+        total = distance * 1000.0 / flight.fixedSpeed;
+    else if (flight.smooth && flight.maxSpeed > 0.0)
+        total = (std::max)(total, distance * 1000.0 / flight.maxSpeed);
+    const bool timed = flight.smooth || flight.fixedSpeed > 0.0 || flight.animMs > 0.0;
+
+    PlaySoundName(sound);
+    if (timed && total >= 1.0)
     {
-        const INT32 x = fromX + dx * step / steps;
-        const INT32 y = fromY + dy * step / steps;
-        const INT32 frame = mode == 0 ? angleFrame : step % frames;
-        Redraw(combat, 0, 0, 0, delay, 1, 1);
-        DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
-        ShowBattlefield(combat);
+        // Positions and DEF frames taken from the clock. Smooth: a picture as often as the battlefield can be
+        // redrawn (at most one per frame ms) on the straight line. Not smooth: the game's steps, on time.
+        const double stepMs = total / steps;
+        const double start = NowMs();
+        for (;;)
+        {
+            const double now = NowMs();
+            const double elapsed = now - start;
+            const double part = (std::min)(elapsed / total, 1.0);
+            const INT32 step = (std::min)(INT32(part * steps), steps);
+            INT32 x, y;
+            if (flight.smooth)
+            {
+                x = fromX + RoundToInt(dx * part);
+                y = fromY + RoundToInt(dy * part);
+            }
+            else
+            {
+                x = fromX + dx * step / steps;
+                y = fromY + dy * step / steps;
+            }
+            INT32 frame = angleFrame;
+            if (mode != 0)
+                frame = (flight.animMs > 0.0 ? INT32(elapsed / flight.animMs) : step) % frames;
+            Redraw(combat, 0, 0, 0, 0, 1, 0);
+            DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
+            ShowBattlefield(combat);
+            if (part >= 1.0)
+                break;
+            double wake;
+            if (flight.smooth)
+                wake = now + flight.frameMs;
+            else
+            {
+                wake = start + double(step + 1) * stepMs;
+                if (mode != 0 && flight.animMs > 0.0)
+                    wake = (std::min)(wake, start + (std::floor(elapsed / flight.animMs) + 1.0) * flight.animMs);
+            }
+            WaitUntil((std::min)(wake, start + total));
+        }
+    }
+    else
+    {
+        for (INT32 step = 0; step <= steps; ++step)
+        {
+            const INT32 x = fromX + dx * step / steps;
+            const INT32 y = fromY + dy * step / steps;
+            const INT32 frame = mode == 0 ? angleFrame : step % frames;
+            Redraw(combat, 0, 0, 0, delay, 1, 1);
+            DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
+            ShowBattlefield(combat);
+        }
     }
     Redraw(combat, 1, 0, 0, 0, 1, 0);
+}
+
+void FlyMissile(const char *function, H3CombatManager *combat, INT32 nameArg, INT32 fromX, INT32 fromY, INT32 toX,
+                INT32 toY, INT32 speed, INT32 delay, INT32 mode, INT32 angleCreature, INT32 soundArg,
+                const CallFlight &call)
+{
+    if (!combat || animating || !CanAnimate(combat))
+        return;
+    H3LoadedDef *def = LoadDef(function, nameArg);
+    if (!def)
+        return;
+    FlyLoadedMissile(combat, def, fromX, fromY, toX, toY, speed, delay, mode, angleCreature, ErmString(soundArg),
+                     call);
     def->Dereference();
 }
 
@@ -510,12 +741,20 @@ INT32 HexCenterY(H3CombatManager *combat, INT32 hex)
     return Square(combat, hex).top + HEX_HEIGHT / 2;
 }
 
-// !!FU(MVB_Missile):P^def^/(from hex)/(to hex)/(speed)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/^sound^;
-//   flies between hex centres; dy moves the start/end point up (-) or down (+) in pixels.
-//   speed = pixels per step (0 = 40, the game's), delay = ms per step (0 = 33, the game's).
+// The five DEF missile functions share their parameters from x4 on:
+//   x4 step (pixels per step, 0 = 40) and x5 delay (ms per step, 0 = 33): the game's way to time a flight
+//      (times the combat speed factor); x6 mode; x7 angle creature; x8 / x9 dy of the start / end point
+//      (- up, + down, pixels); x10 ^sound^;
+//   x11 speed (pixels per second exactly, 0 = by step and delay), x12 frame ms (smooth, a picture every this many ms,
+//      -1 = as often as possible, 0 = the flight settings), x13 DEF frame ms (0 = the flight settings).
+// MVB_MissileEnchanter has the last three at x7..x9.
+
+// !!FU(MVB_Missile):P^def^/(from hex)/(to hex)/(step)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/^sound^/
+//                    (speed)/(frame ms)/(DEF frame ms);   between hex centres
 //   angle creature = creature type whose cranim.txt missile angles are used (0 or -1 = evenly spread angles).
 void __stdcall OnMissile(Era::TEvent *)
 {
+    const CallFlight call = ReadCallFlight(11);
     H3CombatManager *combat = Combat();
     const INT32 from = Arg(2);
     const INT32 to = Arg(3);
@@ -527,7 +766,7 @@ void __stdcall OnMissile(Era::TEvent *)
         return;
     }
     FlyMissile("MVB_Missile", combat, Arg(1), HexCenterX(combat, from), HexCenterY(combat, from) + Arg(8),
-               HexCenterX(combat, to), HexCenterY(combat, to) + Arg(9), Arg(4), Arg(5), Arg(6), Arg(7), Arg(10));
+               HexCenterX(combat, to), HexCenterY(combat, to) + Arg(9), Arg(4), Arg(5), Arg(6), Arg(7), Arg(10), call);
 }
 
 // 0x469460: a shot starts at the shooter's hex + its cranim missile offset (mirrored when the shooter looks left).
@@ -547,12 +786,14 @@ void ShooterOrigin(H3CombatManager *combat, H3CombatCreature *shooter, INT32 &x,
     y = square.y + offsetY;
 }
 
-// !!FU(MVB_MissileStack):P^def^/(from stack)/(to stack)/(speed)/(delay)/(mode)/(angle creature)/^sound^;
+// !!FU(MVB_MissileStack):P^def^/(from stack)/(to stack)/(step)/(delay)/(mode)/(angle creature)/^sound^/(from dy)/
+//                         (to dy)/(speed)/(frame ms)/(DEF frame ms);
 //   starts where the shooter's arrow starts (cranim.txt missile offset, by the way the stack looks) and ends at
-//   the middle of the target's body, as a real shot does.
+//   the middle of the target's body, as a real shot does. Here the sound is x8 and the dy are x9, x10.
 //   angle creature 0 = the shooter's own type (default), -1 = evenly spread angles, n = creature type n.
 void __stdcall OnMissileStack(Era::TEvent *)
 {
+    const CallFlight call = ReadCallFlight(11);
     H3CombatManager *combat = Combat();
     if (!combat)
         return;
@@ -565,14 +806,16 @@ void __stdcall OnMissileStack(Era::TEvent *)
     ShooterOrigin(combat, shooter, fromX, fromY);
     const INT32 type = Field<INT32>(shooter, st::TYPE);
     const INT32 angleCreature = Arg(7) == 0 ? type : Arg(7);
-    FlyMissile("MVB_MissileStack", combat, Arg(1), fromX, fromY, target->GetX(), target->GetY(), Arg(4), Arg(5),
-               Arg(6), angleCreature, Arg(8));
+    FlyMissile("MVB_MissileStack", combat, Arg(1), fromX, fromY + Arg(9), target->GetX(), target->GetY() + Arg(10),
+               Arg(4), Arg(5), Arg(6), angleCreature, Arg(8), call);
 }
 
-// !!FU(MVB_MissileHexStack):P^def^/(from hex)/(to stack)/(speed)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/
-//                           ^sound^;   from a hex centre to the middle of the target's body (as a shot ends)
+// !!FU(MVB_MissileHexStack):P^def^/(from hex)/(to stack)/(step)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/
+//                           ^sound^/(speed)/(frame ms)/(DEF frame ms);
+//   from a hex centre to the middle of the target's body (as a shot ends)
 void __stdcall OnMissileHexStack(Era::TEvent *)
 {
+    const CallFlight call = ReadCallFlight(11);
     H3CombatManager *combat = Combat();
     if (!combat)
         return;
@@ -586,14 +829,15 @@ void __stdcall OnMissileHexStack(Era::TEvent *)
     if (!target)
         return;
     FlyMissile("MVB_MissileHexStack", combat, Arg(1), HexCenterX(combat, from), HexCenterY(combat, from) + Arg(8),
-               target->GetX(), target->GetY() + Arg(9), Arg(4), Arg(5), Arg(6), Arg(7), Arg(10));
+               target->GetX(), target->GetY() + Arg(9), Arg(4), Arg(5), Arg(6), Arg(7), Arg(10), call);
 }
 
-// !!FU(MVB_MissileStackHex):P^def^/(from stack)/(to hex)/(speed)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/
-//                           ^sound^;   from where the stack's arrow starts to a hex centre
+// !!FU(MVB_MissileStackHex):P^def^/(from stack)/(to hex)/(step)/(delay)/(mode)/(angle creature)/(from dy)/(to dy)/
+//                           ^sound^/(speed)/(frame ms)/(DEF frame ms);   from where the stack's arrow starts to a hex
 //   angle creature 0 = the stack's own type (as MVB_MissileStack), -1 = evenly spread angles, n = creature type n.
 void __stdcall OnMissileStackHex(Era::TEvent *)
 {
+    const CallFlight call = ReadCallFlight(11);
     H3CombatManager *combat = Combat();
     if (!combat)
         return;
@@ -611,16 +855,68 @@ void __stdcall OnMissileStackHex(Era::TEvent *)
     ShooterOrigin(combat, shooter, fromX, fromY);
     const INT32 angleCreature = Arg(7) == 0 ? Field<INT32>(shooter, st::TYPE) : Arg(7);
     FlyMissile("MVB_MissileStackHex", combat, Arg(1), fromX, fromY + Arg(8), HexCenterX(combat, to),
-               HexCenterY(combat, to) + Arg(9), Arg(4), Arg(5), Arg(6), angleCreature, Arg(10));
+               HexCenterY(combat, to) + Arg(9), Arg(4), Arg(5), Arg(6), angleCreature, Arg(10), call);
 }
 
-// !!FU(MVB_MissileEnchanter):P(from)/(to)/(mode)/(from dy)/(to dy)/^sound^;
-//   the Enchanters' ray of light (0x5A00F0: 0x467990 with the DEFs c20spx0..4 chosen by angle, at the game's speed).
-//   mode 0 stack -> stack (as an Enchanter's shot: from where its arrow starts to the middle of the target's body),
-//   1 stack -> hex, 2 hex -> stack, 3 hex -> hex.
+// The Enchanters' ray of light: 0x5A00F0 calls 0x467990 (combatManager::ShootAnimatedMissile) with five DEFs and
+// their angles. That function takes the DEF whose angle is nearest (the angle as atan(dy / -|dx|), the same test as
+// FrameForAngle), centres it on the path, mirrors it to the left, plays its frames one per 31-pixel step and waits
+// 33 ms times the combat speed factor per step.
+constexpr UINT RAY_ANGLES = 0x642210; // FLOAT[5]
+constexpr UINT RAY_DEFS = 0x6421FC;   // const char *[5]: c20spx0.def .. c20spx4.def
+constexpr INT32 RAY_SPRITES = 5;
+
+bool InGameImage(UINT address)
+{
+    const UINT base = static_cast<UINT>(reinterpret_cast<UINT_PTR>(GetModuleHandleA(nullptr)));
+    const IMAGE_DOS_HEADER *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+    if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return false;
+    const IMAGE_NT_HEADERS *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE && address >= base && address < base + nt->OptionalHeader.SizeOfImage;
+}
+
+// The ray DEF for a flight, nullptr when the game's table is not the expected one.
+H3LoadedDef *LoadRayDef(INT32 dx, INT32 dy)
+{
+    const float *angles = reinterpret_cast<const float *>(RAY_ANGLES);
+    const char *const *names = reinterpret_cast<const char *const *>(RAY_DEFS);
+    for (INT32 i = 0; i < RAY_SPRITES; ++i)
+    {
+        const UINT name = static_cast<UINT>(reinterpret_cast<UINT_PTR>(names[i]));
+        if (!(angles[i] >= -90.5f && angles[i] <= 90.5f) || !InGameImage(name) || !names[i][0])
+            return nullptr;
+    }
+    INT32 index = RAY_SPRITES - 1;
+    if (dx == 0)
+        index = dy > 0 ? RAY_SPRITES - 1 : 0;
+    else
+    {
+        const float angle = float(std::atan(double(dy) / double(dx < 0 ? dx : -dx)) * 57.2957763671875);
+        for (INT32 i = 1; i < RAY_SPRITES; ++i)
+            if ((angles[i - 1] + angles[i]) / 2.0f < angle)
+            {
+                index = i - 1;
+                break;
+            }
+    }
+    H3LoadedDef *def = H3LoadedDef::Load(names[index]);
+    if (def && GroupFrames(def, 0) <= 0)
+    {
+        def->Dereference();
+        return nullptr;
+    }
+    return def;
+}
+
+// !!FU(MVB_MissileEnchanter):P(from)/(to)/(mode)/(from dy)/(to dy)/^sound^/(speed)/(frame ms)/(DEF frame ms);
+//   the Enchanters' ray of light (see above), flown like the other MVB missiles (flight settings, x7..x9 as their
+//   x11..x13). mode 0 stack -> stack (as an Enchanter's shot: from where its arrow starts to the middle of the
+//   target's body), 1 stack -> hex, 2 hex -> stack, 3 hex -> hex.
 void __stdcall OnMissileEnchanter(Era::TEvent *)
 {
     const char *const name = "MVB_MissileEnchanter";
+    const CallFlight call = ReadCallFlight(7);
     H3CombatManager *combat = Combat();
     if (!combat)
         return;
@@ -661,19 +957,57 @@ void __stdcall OnMissileEnchanter(Era::TEvent *)
             y[end] = HexCenterY(combat, value);
         }
     }
+    y[0] += Arg(4);
+    y[1] += Arg(5);
     if (animating || !CanAnimate(combat))
         return;
-    AnimGuard guard;
-    PlaySoundName(ErmString(Arg(6)));
-    THISCALL_8(void, 0x467990, combat, x[0], y[0] + Arg(4), x[1], y[1] + Arg(5), 5, 0x642210, 0x6421FC);
+    H3LoadedDef *def = LoadRayDef(x[1] - x[0], y[1] - y[0]);
+    if (!def)
+    {
+        // Not the expected table: the game draws it itself, at the game's speed.
+        AnimGuard guard;
+        PlaySoundName(ErmString(Arg(6)));
+        THISCALL_8(void, 0x467990, combat, x[0], y[0], x[1], y[1], RAY_SPRITES, RAY_ANGLES, RAY_DEFS);
+        return;
+    }
+    FlyLoadedMissile(combat, def, x[0], y[0], x[1], y[1], RAY_STEP, DEFAULT_MISSILE_DELAY, 1, -1, ErmString(Arg(6)),
+                     call);
+    def->Dereference();
 }
 
-// !!FU(MVB_MissilePx):P^def^/(x1)/(y1)/(x2)/(y2)/(speed)/(delay)/(mode)/(angle creature)/^sound^;
-//   battlefield pixels: (0,0) = top left corner of the combat window, wherever HD mod puts it
+// !!FU(MVB_MissilePx):P^def^/(x1)/(y1)/(x2)/(y2)/(step)/(delay)/(mode)/(angle creature)/^sound^/(speed)/(frame ms)/
+//                      (DEF frame ms);   battlefield pixels: (0,0) = top left corner of the combat window, wherever
+//   HD mod puts it. Here step, delay, mode, angle creature are x6..x9.
 void __stdcall OnMissilePx(Era::TEvent *)
 {
+    const CallFlight call = ReadCallFlight(11);
     FlyMissile("MVB_MissilePx", Combat(), Arg(1), Arg(2), Arg(3), Arg(4), Arg(5), Arg(6), Arg(7), Arg(8), Arg(9),
-               Arg(10));
+               Arg(10), call);
+}
+
+// !!FU(MVB_SetMissileFlight):P(smooth)/(max speed)/(frame ms)/(DEF frame ms);   for the rest of the game
+//   0 = the settings file (smooth_missiles.json of Combat_SmoothMissiles) or its default, for every value.
+//   smooth 1 = on, 2 = off (step by step as before); max speed in pixels per second, -1 = no limit;
+//   frame ms = shortest time between two pictures, -1 = as often as possible;
+//   DEF frame ms = time of one DEF frame of animated missiles (modes 1 and 2), 0 = one frame per step.
+void __stdcall OnSetMissileFlight(Era::TEvent *)
+{
+    ermFlight.smooth = Arg(1) == 1 || Arg(1) == 2 ? Arg(1) : 0;
+    ermFlight.maxSpeed = Arg(2) < 0 ? -1 : Limit(Arg(2), 0, 100000);
+    ermFlight.frameMs = Arg(3) < 0 ? -1 : Limit(Arg(3), 0, 1000);
+    ermFlight.animMs = Limit(Arg(4), 0, 10000);
+}
+
+// !!FU(MVB_GetMissileFlight):P?(smooth 1/0)/?(max speed, 0 = none)/?(frame ms)/?(DEF frame ms, 0 = per step)/
+//                             ?(settings file found 1/0);   the values a missile uses when its call leaves them 0
+void __stdcall OnGetMissileFlight(Era::TEvent *)
+{
+    const Flight flight = ResolveFlight(CallFlight());
+    Era::x[1] = flight.smooth ? 1 : 0;
+    Era::x[2] = INT32(flight.maxSpeed);
+    Era::x[3] = INT32(flight.frameMs);
+    Era::x[4] = INT32(flight.animMs);
+    Era::x[5] = FileSettings().found ? 1 : 0;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -928,6 +1262,8 @@ void RegisterAnimations()
     Era::RegisterHandler(OnMissileHexStack, "MVB_MissileHexStack");
     Era::RegisterHandler(OnMissileStackHex, "MVB_MissileStackHex");
     Era::RegisterHandler(OnMissileEnchanter, "MVB_MissileEnchanter");
+    Era::RegisterHandler(OnSetMissileFlight, "MVB_SetMissileFlight");
+    Era::RegisterHandler(OnGetMissileFlight, "MVB_GetMissileFlight");
     Era::RegisterHandler(OnStackAnimAdd, "MVB_StackAnimAdd");
     Era::RegisterHandler(OnStackAnimSet, "MVB_StackAnimSet");
     Era::RegisterHandler(OnStackAnimAddSide, "MVB_StackAnimAddSide");
@@ -943,6 +1279,11 @@ void ResetAnimationQueues()
     hexQueue.clear();
     stackDefQueue.clear();
     stackAnimQueue.clear();
+}
+
+void ResetAnimationGame()
+{
+    ermFlight = ErmFlight();
 }
 
 // Shared with MvExtras.cpp ---------------------------------------------------------------------------
