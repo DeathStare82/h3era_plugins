@@ -1,8 +1,11 @@
 #include "MvCore.h"
 #include <cstring>
 #include <cstdlib>
+#include <cstdarg>
+#include <cstdio>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace mvb
 {
@@ -270,5 +273,163 @@ UINT CallTarget(UINT address)
 bool IsCallTo(UINT address, UINT target)
 {
     return CallTarget(address) == target;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Diagnostics: MvBattleErm.log next to the game's exe, one line at a time (opened, written, closed), so that
+// the lines written before a crash are on disk.
+// ------------------------------------------------------------------------------------------------
+namespace
+{
+std::string LogPath()
+{
+    char path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    std::string dir(path, n);
+    const size_t slash = dir.find_last_of("\\/");
+    dir = slash == std::string::npos ? std::string() : dir.substr(0, slash + 1);
+    return dir + "MvBattleErm.log";
+}
+
+struct Watched
+{
+    std::string name;
+    UINT address;
+    UINT8 bytes[5];
+};
+std::vector<Watched> watched;
+} // namespace
+
+void Log(const char *format, ...)
+{
+    static bool started = false;
+    FILE *file = nullptr;
+    if (fopen_s(&file, LogPath().c_str(), started ? "a" : "w") != 0 || !file)
+        return;
+    if (!started)
+    {
+        started = true;
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        fprintf(file, "MV_BattleErm %d, %04d-%02d-%02d %02d:%02d:%02d\n", PLUGIN_VERSION, t.wYear, t.wMonth, t.wDay,
+                t.wHour, t.wMinute, t.wSecond);
+    }
+    va_list args;
+    va_start(args, format);
+    vfprintf(file, format, args);
+    va_end(args);
+    fputc('\n', file);
+    fclose(file);
+}
+
+std::string CodeBytes(UINT address, INT32 count)
+{
+    std::string text;
+    char hex[4];
+    for (INT32 i = 0; i < count; ++i)
+    {
+        sprintf_s(hex, "%02X", ByteAt(address + i));
+        if (i)
+            text += ' ';
+        text += hex;
+    }
+    return text;
+}
+
+std::string ModuleName(UINT address)
+{
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(address), &module) ||
+        !module)
+        return "no file (a hook bridge, e.g. patcher_x86)";
+    char path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameA(module, path, MAX_PATH);
+    std::string name(path, n);
+    const size_t slash = name.find_last_of("\\/");
+    return slash == std::string::npos ? name : name.substr(slash + 1);
+}
+
+// The jumps and calls in the first bytes: where another mod sends the game from there.
+std::string JumpsIn(UINT address, INT32 count)
+{
+    std::string text;
+    char line[128];
+    for (INT32 i = 0; i < count; ++i)
+    {
+        const UINT8 op = ByteAt(address + i);
+        if (op != 0xE9 && op != 0xE8)
+            continue;
+        const UINT target = address + i + 5 + UINT(IntAt(address + i + 1));
+        sprintf_s(line, "; %s at +%d to 0x%08X (%s)", op == 0xE9 ? "jmp" : "call", i, target,
+                  ModuleName(target).c_str());
+        text += line;
+    }
+    return text;
+}
+
+bool SiteReady(const char *name, UINT address, const char *original, bool sharedJump)
+{
+    const bool same = CodeMatches(address, original);
+    const bool shared = !same && sharedJump && ByteAt(address) == 0xE9;
+    Log("  %-24s 0x%06X  %s  %s%s", name, address, CodeBytes(address, 10).c_str(),
+        same ? "original" : shared ? "hooked by another mod first (shared)" : "CHANGED by another mod: not hooked",
+        same ? "" : JumpsIn(address, 10).c_str());
+    return same || shared;
+}
+
+void WatchSite(const char *name, UINT address)
+{
+    Watched w{name, address, {}};
+    for (INT32 i = 0; i < 5; ++i)
+        w.bytes[i] = ByteAt(address + i);
+    watched.push_back(w);
+}
+
+void CheckWatchedSites(const char *when)
+{
+    for (const Watched &w : watched)
+    {
+        bool same = true;
+        for (INT32 i = 0; i < 5; ++i)
+            same = same && ByteAt(w.address + i) == w.bytes[i];
+        if (same)
+            continue;
+        Log("CHANGED after MV_BattleErm hooked it (%s): %s 0x%06X now %s%s", when, w.name.c_str(), w.address,
+            CodeBytes(w.address, 10).c_str(), JumpsIn(w.address, 10).c_str());
+    }
+}
+
+void InstallLateHooks(PatcherInstance *pi)
+{
+    static bool done = false;
+    static INT32 battles = 0;
+    ++battles;
+    if (done)
+    {
+        CheckWatchedSites("battle start");
+        if (battles <= 20)
+            Log("battle %d", battles);
+        return;
+    }
+    done = true;
+    Log("First battle: ability and AI hooks (every other mod has put its patches in by now)");
+    InstallAbilityHooks(pi);
+    InstallAiHooks(pi);
+    Log("All hooks: bits %u (all on = %u), resist sites %d", hookBits, UINT(HOOK_ALL), resistSites);
+    Log("battle %d", battles);
+}
+
+bool HookSwitch(const char *key)
+{
+    bool found = false;
+    const std::string full = std::string("mv_battle_erm.hooks.") + key;
+    const INT32 value = EraJS::readInt(full.c_str(), found);
+    if (found && value == 0)
+    {
+        Log("  %-24s off in Lang/mv_battle_erm.json (hooks.%s = 0)", key, key);
+        return false;
+    }
+    return true;
 }
 } // namespace mvb

@@ -5,10 +5,12 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 11, hooks 1048575, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
+;   Expected: version 16, hooks 536870911, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
+;   The ability and AI parts are connected at the start of the first battle; MvBattleErm.log (next to the game's
+;   exe) lists every place the plugin hooks, what it found there and which parts are on.
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
-!!IF:M^MV_BattleErm: version %y1, hooks %y2 (1048575 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (536870911 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
 
 ; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
 ;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
@@ -167,3 +169,79 @@ ZVSE2
 *!BU:Ey2/?y3;
 *!FU&y3<0:E;
 *!FU(MVB_MissileHexStack):P^MyFireball.def^/5/y3/30/25/1/0/-120;
+
+; Example 21 (off): resurrection targets (v12).
+;   153 repairs war machines (whom 2): 300 hit points per creature, twice per battle. The AI uses it too.
+;   154 raises undead and non-living creatures (whom 1) of level 5 or lower.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetResurrectorType):P153/1/300/2/2;
+*!FU(MVB_SetResurrectorType):P154/1/0/0/1/5;
+
+; Example 22 (off): shooter abilities (v12). 155 shoots with enemies next to it, without range or wall
+;   penalties, and its shots are death clouds.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetCloseShotType):P155/1;
+*!FU(MVB_SetNoRangePenaltyType):P155/1;
+*!FU(MVB_SetNoWallPenaltyType):P155/1;
+*!FU(MVB_SetAreaShotType):P155/2;
+
+; Example 23 (off): creature 156 shoots the Enchanters' ray of light instead of its own missile (v13).
+;   The second line draws one more ray from the first stack of side 0 to the first stack of side 1.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetEnchanterMissileType):P156/1;
+*?FU(OnBattlefieldVisible);
+*!FU(MVB_MissileEnchanter):P0/21;
+
+; Example 24 (off): resurrection with fewer hit points than one creature has (v13). It is on by default;
+;   this keeps it for heroes' spells (Resurrection, Animate Dead, Sacrifice) and turns it off for
+;   Archangels and stacks given their ability, then shows both settings.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetPartialResurrect):P1/0;
+*!FU(MVB_GetPartialResurrect):P?y1/?y2;
+*!IF:M^partial resurrection: spells %y1, creatures %y2^;
+
+; Example 25 (off): missile speed and smoothness for each call (v15). The last three values of every missile
+;   function are: speed in pixels per second, redraw interval in ms, DEF frame time in ms (x11-x13; x7-x9 for
+;   MVB_MissileEnchanter). 0 = the general setting. After every shot: an arrow flies from the shooter to
+;   stack 21 at exactly 800 pixels per second; then a fireball flies at 600 pixels per second, redrawn every
+;   8 ms, showing each DEF frame for 60 ms; then the Enchanters' ray at 1500 pixels per second.
+;   Example 25b sets the general values for missiles that leave those three at 0.
+*?FU(OnBattleActionEnd);
+*!BG:A?y1 N?y2;
+*!FU&y1<>7:E;
+*!FU(MVB_MissileStack):P^MyArrow.def^/y2/21/0/0/0/0/0/0/0/800;
+*!FU(MVB_Missile):P^MyFireball.def^/20/120/0/0/1/0/-30/-30/0/600/8/60;
+*!FU(MVB_MissileEnchanter):Py2/21/0/0/0/0/1500;
+
+; Example 25b (off): general missile flight. MVB missiles fly at most 1500 pixels per second and animated
+;   ones show each DEF frame for 60 ms, unless the call gives its own values (the rest comes from
+;   Lang/smooth_missiles.json).
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetMissileFlight):P0/1500/0/60;
+
+; Example 26 (off): enemy AI targets (v14). The AI of side 1 attacks the first stack of side 0 before any other
+;   stack whenever it can; creature 150 has priority 2 in every battle and enemy melee stacks walk towards it;
+;   the AI counts the second stack of side 0 three times as valuable.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetAITarget):P0/1;
+*!FU(MVB_SetAITargetType):P150/2/1;
+*!FU(MVB_SetAIValue):P1/300;
+
+; Example 27 (off): what the AI sees (v14), after every action: the values of side 1 and side 0, whether
+;   side 1 counts kills only, the value stack 21 sees in hitting stack 0 and stack 1 in melee, and how often
+;   the AI went for a priority target in this battle.
+*?FU(OnBattleActionEnd);
+*!FU(MVB_GetAISide):P1/?y1/?y2/?y3;
+*!FU(MVB_AIAttackValue):P21/0/0/?y4;
+*!FU(MVB_AIAttackValue):P21/1/0/?y5;
+*!FU(MVB_AIStats):P?y6/?y7/?y8/?y9;
+*!IF:M^AI side %y1, other side %y2, kills only %y3. Stack 21 hitting 0: %y4, hitting 1: %y5. Priority shots %y7/%y6, melee %y9/%y8^;
+
+; Example 28 (off): AI value switched on and off during the battle (v15). While the first stack of side 0 has
+;   fewer than 10 creatures, the enemy AI values it 100 times (10000 %): its creatures and its hero's spells go
+;   for it. Otherwise -1 puts it back (to the creature type setting, or the game's own value if there is none).
+;   Done in OnBattleActionEnd, so it is already in place when the AI hero chooses a spell for the next turn.
+*?FU(OnBattleActionEnd);
+*!BM0:N?y1;
+*!FU(MVB_SetAIValue)&y1<10:P0/10000;
+*!FU(MVB_SetAIValue)&y1>=10:P0/-1;

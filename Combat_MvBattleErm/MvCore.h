@@ -7,10 +7,11 @@
 // at run time and is skipped when another mod changed them (MVB_Debug shows which hooks are active).
 
 #include "framework.h"
+#include <string>
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 11;
+constexpr INT32 PLUGIN_VERSION = 16;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -205,13 +206,46 @@ enum HookBit : UINT
     HOOK_ABILITY_TURN = 1 << 17,    // turn start: Faerie Dragon spell, Enchanter mass spell
     HOOK_RESURRECTOR = 1 << 18,     // Archangel-like resurrection
     HOOK_SPELL_REDUCE = 1 << 19,    // Golem-like spell damage
-    HOOK_ALL = (1 << 20) - 1,
+    HOOK_CLOSE_SHOT = 1 << 20,      // shooting with enemies next to it
+    HOOK_NO_RANGE_PENALTY = 1 << 21,
+    HOOK_NO_WALL_PENALTY = 1 << 22,
+    HOOK_AREA_SHOT = 1 << 23,       // fire / death cloud / physical area shots
+    HOOK_ENCHANTER_MISSILE = 1 << 24, // the Enchanters' ray of light as a shot's flight
+    HOOK_PARTIAL_RAISE = 1 << 25,     // resurrection below one whole creature
+    HOOK_AI_VALUE = 1 << 26,          // the combat AI's value of a stack (MVB_SetAIValue)
+    HOOK_AI_SHOOTER_TARGET = 1 << 27, // AI shooters shoot priority targets first (MVB_SetAITarget)
+    HOOK_AI_MELEE_TARGET = 1 << 28,   // AI melee stacks attack priority targets first (MVB_SetAITarget)
+    HOOK_ALL = (1 << 29) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
 bool CodeMatches(UINT address, const char *hexBytes);
 bool IsCallTo(UINT address, UINT target);
 UINT CallTarget(UINT address); // target of "call rel32" at address, 0 if not a call
+
+// Diagnostics (MvBattleErm.log next to the game's exe) and hook sites shared with other mods
+void Log(const char *format, ...);
+std::string CodeBytes(UINT address, INT32 count);
+std::string ModuleName(UINT address); // file name of the module holding the address
+std::string JumpsIn(UINT address, INT32 count); // "; jmp at +n to ... (module)" for each E8/E9 there
+// Checks one hook site and writes what is there to the log. sharedJump: another mod's jump at the very address
+// is accepted (patcher_x86 runs both); any other change refuses the site.
+bool SiteReady(const char *name, UINT address, const char *original, bool sharedJump);
+void WatchSite(const char *name, UINT address); // after a hook is written: remember its bytes
+void CheckWatchedSites(const char *when);       // log every watched site changed since
+bool HookSwitch(const char *key); // Lang json "mv_battle_erm.hooks.<key>": 0 = do not hook (default: hook)
+// First call of a hook in this game session, written to the log (the last such line before a crash tells
+// which new hook ran last).
+#define MVB_FIRST_CALL(name)                                                                                           \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        static bool logged_ = false;                                                                                   \
+        if (!logged_)                                                                                                  \
+        {                                                                                                              \
+            logged_ = true;                                                                                            \
+            ::mvb::Log("first call: %s", name);                                                                       \
+        }                                                                                                              \
+    } while (0)
 
 // Shared animation helpers (MvAnim.cpp)
 bool AnimationRunning(); // an MVB_ animation is being played (they share game fields)
@@ -227,6 +261,7 @@ bool PlayStackGroup(H3CombatManager *combat, H3CombatCreature *stack, INT32 grou
 // Module entry points
 void RegisterAnimations();
 void ResetAnimationQueues();
+void ResetAnimationGame(); // missile flight settings of MVB_SetMissileFlight
 void RegisterStackFunctions();
 void RegisterRules();
 void InstallRuleHooks(PatcherInstance *pi);
@@ -239,6 +274,12 @@ void RegisterAbilities();
 void InstallAbilityHooks(PatcherInstance *pi);
 void ResetAbilityBattle();
 void ResetAbilityGame();
+void RegisterAi();
+void InstallAiHooks(PatcherInstance *pi);
+// Abilities and AI: hooked at the first battle, after every other mod has put its patches in.
+void InstallLateHooks(PatcherInstance *pi);
+void ResetAiBattle();
+void ResetAiGame();
 void ResetBattleState(); // per battle data (stack flags, queues)
 void ResetGameState();   // per game data (creature type settings)
 } // namespace mvb
