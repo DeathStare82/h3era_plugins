@@ -1,9 +1,0 @@
-{
-  "mv_battle_erm": {
-    "hooks": {
-      "ai_value": 1,
-      "ai_shooter_target": 1,
-      "ai_melee_target": 1
-    }
-  }
-}
