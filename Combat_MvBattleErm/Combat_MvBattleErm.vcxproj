@@ -29,12 +29,12 @@
     <ClCompile Include="MvStacks.cpp" />
     <ClCompile Include="MvRules.cpp" />
     <ClCompile Include="MvExtras.cpp" />
-    <ClCompile Include="MvAbilities.cpp" />
     <ClCompile Include="MvAI.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />
     <None Include="mv_battle_erm_examples.erm" />
+    <None Include="Lang\mv_battle_erm.json" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

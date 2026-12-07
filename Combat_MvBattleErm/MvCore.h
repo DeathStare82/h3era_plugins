@@ -11,7 +11,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 16;
+constexpr INT32 PLUGIN_VERSION = 17;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -187,35 +187,20 @@ INT32 BattleRandom(INT32 minValue, INT32 maxValue, INT32 freeParam);
 enum HookBit : UINT
 {
     HOOK_ACTION_START = 1 << 0,
-    HOOK_FIRST_TURN = 1 << 1,   // MVB_OnTurnStart (and the optional first-turn BG1)
-    HOOK_AI_CONTROL = 1 << 2,
-    HOOK_FIRST_STRIKE = 1 << 3,
-    HOOK_SHOT_BLOCK = 1 << 4,
-    HOOK_RESIST = 1 << 5, // at least one resist roll site
-    HOOK_MAGIC_TYPE = 1 << 6,
-    HOOK_TELEPORT = 1 << 7,  // move + both reach checks
-    HOOK_LUCK = 1 << 8,      // damage calculation
-    HOOK_MR2_HINT = 1 << 9,  // combat messages + resist chance + hint display
-    HOOK_LUCK_ROLL = 1 << 10,   // MVB_OnLuckRoll (melee and shots)
-    HOOK_GOOD_MORALE = 1 << 11, // MVB_OnGoodMorale
-    HOOK_BAD_MORALE = 1 << 12,  // MVB_OnBadMorale
-    HOOK_RESURRECT_DELAY = 1 << 13, // MVB_Resurrect frame delay
-    HOOK_LUCK_AFTER = 1 << 14,      // MVB_OnLuckRoll after the game's own roll when its code is not the known one
-    HOOK_CREATURE_SPELLS = 1 << 15, // creature spell tables (can cast, cast, hint, AI)
-    HOOK_CASTER_CONTROLS = 1 << 16, // F and the cast cursor on enemies for Faerie-Dragon-like stacks
-    HOOK_ABILITY_TURN = 1 << 17,    // turn start: Faerie Dragon spell, Enchanter mass spell
-    HOOK_RESURRECTOR = 1 << 18,     // Archangel-like resurrection
-    HOOK_SPELL_REDUCE = 1 << 19,    // Golem-like spell damage
-    HOOK_CLOSE_SHOT = 1 << 20,      // shooting with enemies next to it
-    HOOK_NO_RANGE_PENALTY = 1 << 21,
-    HOOK_NO_WALL_PENALTY = 1 << 22,
-    HOOK_AREA_SHOT = 1 << 23,       // fire / death cloud / physical area shots
-    HOOK_ENCHANTER_MISSILE = 1 << 24, // the Enchanters' ray of light as a shot's flight
-    HOOK_PARTIAL_RAISE = 1 << 25,     // resurrection below one whole creature
-    HOOK_AI_VALUE = 1 << 26,          // the combat AI's value of a stack (MVB_SetAIValue)
-    HOOK_AI_SHOOTER_TARGET = 1 << 27, // AI shooters shoot priority targets first (MVB_SetAITarget)
-    HOOK_AI_MELEE_TARGET = 1 << 28,   // AI melee stacks attack priority targets first (MVB_SetAITarget)
-    HOOK_ALL = (1 << 29) - 1,
+    HOOK_FIRST_TURN = 1 << 1,       // MVB_OnTurnStart (and the optional first-turn BG1)
+    HOOK_RESIST = 1 << 2,           // at least one resist roll site
+    HOOK_MAGIC_TYPE = 1 << 3,       // not a hook: the spell animation table can be read (MVB_StackDefPlay)
+    HOOK_LUCK = 1 << 4,             // damage calculation
+    HOOK_MR2_HINT = 1 << 5,         // combat messages + resist chance + hint display
+    HOOK_LUCK_ROLL = 1 << 6,        // MVB_OnLuckRoll (melee and shots)
+    HOOK_GOOD_MORALE = 1 << 7,      // MVB_OnGoodMorale
+    HOOK_BAD_MORALE = 1 << 8,       // MVB_OnBadMorale
+    HOOK_RESURRECT_DELAY = 1 << 9,  // MVB_Resurrect frame delay
+    HOOK_LUCK_AFTER = 1 << 10,      // MVB_OnLuckRoll after the game's own roll when its code is not the known one
+    HOOK_AI_VALUE = 1 << 11,        // the combat AI's value of a stack (MVB_SetAIValue)
+    HOOK_AI_SHOOTER_TARGET = 1 << 12, // AI shooters shoot priority targets first (MVB_SetAITarget)
+    HOOK_AI_MELEE_TARGET = 1 << 13,   // AI melee stacks attack priority targets first (MVB_SetAITarget)
+    HOOK_ALL = (1 << 14) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
@@ -270,13 +255,9 @@ UINT32 RollFallbacks(); // luck/morale checks that found the game's code changed
 void InstallExtraHooks(PatcherInstance *pi);
 void ResetExtraBattle(); // per battle data of MvExtras.cpp
 void ResetExtraGame();   // per game data of MvExtras.cpp
-void RegisterAbilities();
-void InstallAbilityHooks(PatcherInstance *pi);
-void ResetAbilityBattle();
-void ResetAbilityGame();
 void RegisterAi();
 void InstallAiHooks(PatcherInstance *pi);
-// Abilities and AI: hooked at the first battle, after every other mod has put its patches in.
+// AI: hooked at the first battle, after every other mod has put its patches in.
 void InstallLateHooks(PatcherInstance *pi);
 void ResetAiBattle();
 void ResetAiGame();

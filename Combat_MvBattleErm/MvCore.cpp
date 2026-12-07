@@ -413,8 +413,7 @@ void InstallLateHooks(PatcherInstance *pi)
         return;
     }
     done = true;
-    Log("First battle: ability and AI hooks (every other mod has put its patches in by now)");
-    InstallAbilityHooks(pi);
+    Log("First battle: AI hooks (every other mod has put its patches in by now)");
     InstallAiHooks(pi);
     Log("All hooks: bits %u (all on = %u), resist sites %d", hookBits, UINT(HOOK_ALL), resistSites);
     Log("battle %d", battles);

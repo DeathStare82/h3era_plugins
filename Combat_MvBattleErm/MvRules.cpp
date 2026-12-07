@@ -1,5 +1,5 @@
-// Battle rules for ERM: first strike, shot blocking, AI control, first-turn BG1, one-per-action event,
-// real resist rolls, siege wall damage.
+// Battle rules for ERM: first-turn BG1, one-per-action event, turn start event, real resist rolls, siege wall
+// damage. (AI control, first strike and shot blocking are stack abilities: MV_StackAbility.)
 #include "MvCore.h"
 #include <climits>
 #include <cmath>
@@ -12,15 +12,10 @@ namespace
 {
 constexpr INT32 MAX_CREATURE_TYPES = 4096;
 constexpr INT32 TRIGGER_BG1 = 30304; // !?BG1 in ERA
-constexpr INT32 SPELL_STONE = 70;    // 0x441B0D: petrified defenders do not retaliate
-constexpr INT32 SPELL_HYPNOTIZE = 60;
-constexpr float BLOCK_RADIUS = 20.0f; // pixels from a hex centre; hexes are 44 pixels wide
 
 // ------------------------------------------------------------------------------------------------
 // Settings
 // ------------------------------------------------------------------------------------------------
-std::vector<INT8> typeFirstStrike, typeShotBlock, typeAiControl; // by creature type, kept for the whole session
-INT8 stackFirstStrike[STACK_IDS], stackShotBlock[STACK_IDS], stackAiControl[STACK_IDS]; // per battle, -1 = type
 // !?BG1 is the "after an action" trigger: WoG's and mods' BG1 scripts work with what they saved in the BG0 before it.
 // Fired for the first turn there was no such action, so those scripts ran on leftovers (from the previous battle) and
 // could, for example, end the first stack's turn. So this is off unless a script asks for it; MVB_OnTurnStart is the
@@ -31,84 +26,10 @@ UINT32 turnSerial = 0;              // changes whenever an action ends a stack's
 UINT32 turnEventSerial = 0xFFFFFFFF; // turnSerial and stack of the turn MVB_OnTurnStart was last called for
 INT32 turnEventStack = -1;
 
-INT32 TypeValue(const std::vector<INT8> &values, INT32 type)
-{
-    return type >= 0 && type < INT32(values.size()) ? values[type] : 0;
-}
-
-void SetTypeValue(std::vector<INT8> &values, INT32 type, INT32 value)
-{
-    if (type < 0 || type >= MAX_CREATURE_TYPES)
-        return;
-    if (INT32(values.size()) <= type)
-        values.resize(type + 1, 0);
-    values[type] = INT8(value);
-}
-
-INT32 Effective(const INT8 *perStack, const std::vector<INT8> &perType, const H3CombatCreature *stack)
-{
-    const INT32 id = StackId(stack);
-    if (id >= 0 && id < STACK_IDS && perStack[id] >= 0)
-        return perStack[id];
-    return TypeValue(perType, Field<INT32>(stack, st::TYPE));
-}
-
-bool AnySet(const INT8 *perStack, const std::vector<INT8> &perType)
-{
-    for (INT32 i = 0; i < STACK_IDS; ++i)
-        if (perStack[i] > 0)
-            return true;
-    for (const INT8 value : perType)
-        if (value > 0)
-            return true;
-    return false;
-}
-
-INT32 ControllingSide(const H3CombatCreature *stack)
-{
-    const INT32 side = Field<INT32>(stack, st::SIDE);
-    return Field<INT32>(stack, st::SPELL_DURATION + SPELL_HYPNOTIZE * 4) ? 1 - side : side; // as 0x4670FA
-}
-
 INT32 Clamp(INT32 value, INT32 low, INT32 high)
 {
     return value < low ? low : value > high ? high : value;
 }
-
-// Generic Set/Get handlers --------------------------------------------------------------------------
-void SetStack(INT8 *perStack, INT32 low, INT32 high)
-{
-    const INT32 id = Era::x[1];
-    if (id >= 0 && id < STACK_IDS)
-        perStack[id] = INT8(Clamp(Era::x[2], low, high));
-}
-
-void GetStack(const INT8 *perStack, const std::vector<INT8> &perType)
-{
-    H3CombatCreature *stack = StackById(Combat(), Era::x[1]);
-    Era::x[2] = stack ? Effective(perStack, perType, stack) : 0;
-}
-
-// !!FU(MVB_SetFirstStrike):P(stack)/(1 = has, 0 = has not, -1 = as its creature type);
-void __stdcall OnSetFirstStrike(Era::TEvent *) { SetStack(stackFirstStrike, -1, 1); }
-// !!FU(MVB_GetFirstStrike):P(stack)/?(0/1);
-void __stdcall OnGetFirstStrike(Era::TEvent *) { GetStack(stackFirstStrike, typeFirstStrike); }
-// !!FU(MVB_SetFirstStrikeType):P(creature type)/(0/1);
-void __stdcall OnSetFirstStrikeType(Era::TEvent *) { SetTypeValue(typeFirstStrike, Era::x[1], Clamp(Era::x[2], 0, 1)); }
-// !!FU(MVB_GetFirstStrikeType):P(creature type)/?(0/1);
-void __stdcall OnGetFirstStrikeType(Era::TEvent *) { Era::x[2] = TypeValue(typeFirstStrike, Era::x[1]); }
-
-// !!FU(MVB_SetShotBlock):P(stack)/(0 = no, 1 = blocks enemy shots, 2 = blocks every shot, -1 = as its type);
-void __stdcall OnSetShotBlock(Era::TEvent *) { SetStack(stackShotBlock, -1, 2); }
-void __stdcall OnGetShotBlock(Era::TEvent *) { GetStack(stackShotBlock, typeShotBlock); }
-void __stdcall OnSetShotBlockType(Era::TEvent *) { SetTypeValue(typeShotBlock, Era::x[1], Clamp(Era::x[2], 0, 2)); }
-void __stdcall OnGetShotBlockType(Era::TEvent *) { Era::x[2] = TypeValue(typeShotBlock, Era::x[1]); }
-
-// !!FU(MVB_SetAIControl):P(stack)/(1 = the AI moves it, 0 = normal, -1 = as its type);
-void __stdcall OnSetAiControl(Era::TEvent *) { SetStack(stackAiControl, -1, 1); }
-void __stdcall OnGetAiControl(Era::TEvent *) { GetStack(stackAiControl, typeAiControl); }
-void __stdcall OnSetAiControlType(Era::TEvent *) { SetTypeValue(typeAiControl, Era::x[1], Clamp(Era::x[2], 0, 1)); }
-void __stdcall OnGetAiControlType(Era::TEvent *) { Era::x[2] = TypeValue(typeAiControl, Era::x[1]); }
 
 // !!FU(MVB_FirstTurnBG1):P(1 = on, 0 = off (default));
 void __stdcall OnFirstTurnBg1(Era::TEvent *) { firstTurnBg1 = Era::x[1] != 0; }
@@ -234,142 +155,6 @@ int __stdcall HookBeforeTurnDecision(LoHook *, HookContext *c)
     turnEventStack = CurrentStackId(combat);
     inTurnEvent = false;
     return EXEC_DEFAULT; // the original instruction now reads the action a script may have set with BG:A
-}
-
-// ------------------------------------------------------------------------------------------------
-// AI control
-// ------------------------------------------------------------------------------------------------
-
-// 0x474520 answers "does the AI choose this stack's action" (war machines without the skill, auto combat, AI
-// players). Every place that asks gets the same answer, so the player cannot move such a stack.
-BOOL8 __stdcall HookIsAiControlled(HiHook *hook, H3CombatManager *combat, H3CombatCreature *stack)
-{
-    const BOOL8 result = THISCALL_2(BOOL8, hook->GetDefaultFunc(), combat, stack);
-    if (result || !combat || !stack || Field<UINT8>(combat, cm::TACTICS))
-        return result;
-    return Effective(stackAiControl, typeAiControl, stack) > 0 ? TRUE : result;
-}
-
-// ------------------------------------------------------------------------------------------------
-// First strike: the defender retaliates before the attacker hits
-// ------------------------------------------------------------------------------------------------
-UINT retaliationCall = 0x441330; // read from 0x441B5D at start (WoG puts its MonsterStrikeBack there)
-bool inFirstStrike = false;
-H3CombatCreature *noRetaliationAfter = nullptr;
-
-bool CanRetaliate(const H3CombatCreature *attacker, const H3CombatCreature *defender)
-{
-    // The conditions of the game's own retaliation (0x441AF4 .. 0x441B1F).
-    return Field<INT32>(defender, st::COUNT) > 0 && !(Field<UINT>(attacker, st::FLAGS) & flag::NO_RETALIATION) &&
-           Field<INT32>(defender, st::SPELL_DURATION + SPELL_STONE * 4) == 0 &&
-           Field<INT32>(defender, st::RETALIATIONS) > 0;
-}
-
-// 0x441AE5 in 0x4419D0 (melee attack): "call strike(attacker = edi, defender = esi, direction)".
-// ebx holds the direction from the defender back to the attacker (used by the retaliation at 0x441B4D).
-int __stdcall HookBeforeMeleeStrike(LoHook *, HookContext *c)
-{
-    noRetaliationAfter = nullptr;
-    H3CombatCreature *attacker = reinterpret_cast<H3CombatCreature *>(c->edi);
-    H3CombatCreature *defender = reinterpret_cast<H3CombatCreature *>(c->esi);
-    H3CombatManager *combat = H3CombatManager::Get();
-    if (inFirstStrike || !attacker || !defender || !combat)
-        return EXEC_DEFAULT;
-    if (Effective(stackFirstStrike, typeFirstStrike, defender) <= 0 || !CanRetaliate(attacker, defender))
-        return EXEC_DEFAULT;
-
-    inFirstStrike = true;
-    INT32 &activeSide = Field<INT32>(combat, cm::ACTIVE_SIDE);
-    activeSide = 1 - activeSide; // as 0x441B4F
-    THISCALL_3(BOOL8, retaliationCall, defender, attacker, c->ebx);
-    activeSide = 1 - activeSide;
-    Field<INT32>(defender, st::RETALIATIONS) -= 1;
-    inFirstStrike = false;
-    noRetaliationAfter = attacker; // the defender has answered already
-
-    if (Field<INT32>(attacker, st::COUNT) <= 0)
-    {
-        // The attacker died: skip its strike. The skipped thiscall would have taken its two arguments.
-        c->esp += 8;
-        c->eax = 1;
-        c->return_address = 0x441AEA;
-        return NO_EXEC_DEFAULT;
-    }
-    FASTCALL_1(void, fn::DELAY_MS, ScaledDelay(150.0f)); // the pause the game makes between strikes (0x441B25)
-    return EXEC_DEFAULT;
-}
-
-// 0x441AEA, right after the strike: AL != 0 makes the game skip the normal retaliation (0x441B21).
-int __stdcall HookAfterMeleeStrike(LoHook *, HookContext *c)
-{
-    if (noRetaliationAfter && noRetaliationAfter == reinterpret_cast<H3CombatCreature *>(c->edi))
-        c->AL() = 1;
-    noRetaliationAfter = nullptr;
-    return EXEC_DEFAULT;
-}
-
-// ------------------------------------------------------------------------------------------------
-// Shot blocking: a blocker standing in the line of fire gives the wall penalty (damage halved, broken arrow)
-// ------------------------------------------------------------------------------------------------
-bool IgnoresObstacles(H3CombatManager *combat, const H3CombatCreature *shooter)
-{
-    // The exceptions of the wall check 0x4670F0: Mages, Arch Mages, Enchanters, Sharpshooters, arrow towers,
-    // and heroes with Golden Bow (91) or Bow of the Sharpshooter (137).
-    const INT32 type = Field<INT32>(shooter, st::TYPE);
-    if (type == 34 || type == 35 || type == 136 || type == 137 || type == 149)
-        return true;
-    H3Hero *hero = Field<H3Hero *>(combat, cm::HERO + ControllingSide(shooter) * 4);
-    return hero && (THISCALL_2(BOOL8, fn::HERO_WEARS_ART, hero, 91) || THISCALL_2(BOOL8, fn::HERO_WEARS_ART, hero, 137));
-}
-
-bool ShotBlocked(H3CombatManager *combat, const H3CombatCreature *shooter, INT32 fromHex, INT32 toHex)
-{
-    if (fromHex < 0 || fromHex >= HEXES || toHex < 0 || toHex >= HEXES)
-        return false;
-    const H3CombatCreature *target = StackOnHex(combat, toHex);
-    const float ax = Square(combat, fromHex).x, ay = Square(combat, fromHex).y;
-    const float bx = Square(combat, toHex).x, by = Square(combat, toHex).y;
-    const float lx = bx - ax, ly = by - ay;
-    const float length2 = lx * lx + ly * ly;
-    if (length2 <= 1.0f)
-        return false;
-    const INT32 shooterSide = ControllingSide(shooter);
-    for (INT32 id = 0; id < STACK_IDS; ++id)
-    {
-        const H3CombatCreature *blocker = LiveStack(combat, id);
-        if (!blocker || blocker == shooter || blocker == target)
-            continue;
-        const INT32 mode = Effective(stackShotBlock, typeShotBlock, blocker);
-        if (mode <= 0 || (mode == 1 && ControllingSide(blocker) == shooterSide))
-            continue;
-        const INT32 hexes[2] = {Field<INT32>(blocker, st::POSITION), SecondHex(blocker)};
-        for (INT32 h = 0; h < 2; ++h)
-        {
-            const INT32 hex = hexes[h];
-            if (hex < 0 || hex >= HEXES || hex == fromHex || hex == toHex || (h == 1 && hex == hexes[0]))
-                continue;
-            const float px = Square(combat, hex).x - ax, py = Square(combat, hex).y - ay;
-            const float t = (px * lx + py * ly) / length2;
-            if (t <= 0.0f || t >= 1.0f)
-                continue;
-            const float dx = px - t * lx, dy = py - t * ly;
-            if (dx * dx + dy * dy < BLOCK_RADIUS * BLOCK_RADIUS)
-                return true;
-        }
-    }
-    return false;
-}
-
-// 0x4670F0 (combat, shooter, from hex, to hex) -> wall penalty. Used by the damage (0x443999, halves it),
-// the cursor (0x476106, broken arrow) and the AI (0x43B713); answering here keeps all three in step and never
-// halves twice, because it is one yes/no.
-BOOL8 __stdcall HookWallPenalty(HiHook *hook, H3CombatManager *combat, H3CombatCreature *shooter, INT32 fromHex,
-                                INT32 toHex)
-{
-    const BOOL8 wall = THISCALL_4(BOOL8, hook->GetDefaultFunc(), combat, shooter, fromHex, toHex);
-    if (wall || !combat || !shooter || !AnySet(stackShotBlock, typeShotBlock) || IgnoresObstacles(combat, shooter))
-        return wall;
-    return ShotBlocked(combat, shooter, fromHex, toHex) ? TRUE : FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -590,14 +375,6 @@ void __stdcall OnDebug(Era::TEvent *)
     Era::x[7] = INT32(RollFallbacks());
 }
 
-void ResetStacks()
-{
-    std::memset(stackFirstStrike, -1, sizeof(stackFirstStrike));
-    std::memset(stackShotBlock, -1, sizeof(stackShotBlock));
-    std::memset(stackAiControl, -1, sizeof(stackAiControl));
-    noRetaliationAfter = nullptr;
-}
-
 void NewBattleTurns()
 {
     firstTurnPending = true;
@@ -606,7 +383,6 @@ void NewBattleTurns()
 
 void __stdcall OnBattleStart(Era::TEvent *)
 {
-    ResetStacks();
     ResetAnimationQueues();
     NewBattleTurns();
     ResetTriggerStats();
@@ -620,7 +396,6 @@ void __stdcall OnBattlefieldVisible(Era::TEvent *)
 
 void __stdcall OnBattleEnd(Era::TEvent *)
 {
-    ResetStacks();
     ResetAnimationQueues();
     firstTurnPending = false;
 }
@@ -628,12 +403,10 @@ void __stdcall OnBattleEnd(Era::TEvent *)
 
 void ResetBattleState()
 {
-    ResetStacks();
     ResetAnimationQueues();
     firstTurnPending = false;
     turnEventStack = -1;
     ResetExtraBattle();
-    ResetAbilityBattle();
     ResetAiBattle();
 }
 
@@ -641,26 +414,12 @@ void ResetGameState()
 {
     ResetBattleState();
     ResetExtraGame();
-    ResetAbilityGame();
     ResetAiGame();
     ResetAnimationGame();
 }
 
 void RegisterRules()
 {
-    ResetStacks();
-    Era::RegisterHandler(OnSetFirstStrike, "MVB_SetFirstStrike");
-    Era::RegisterHandler(OnGetFirstStrike, "MVB_GetFirstStrike");
-    Era::RegisterHandler(OnSetFirstStrikeType, "MVB_SetFirstStrikeType");
-    Era::RegisterHandler(OnGetFirstStrikeType, "MVB_GetFirstStrikeType");
-    Era::RegisterHandler(OnSetShotBlock, "MVB_SetShotBlock");
-    Era::RegisterHandler(OnGetShotBlock, "MVB_GetShotBlock");
-    Era::RegisterHandler(OnSetShotBlockType, "MVB_SetShotBlockType");
-    Era::RegisterHandler(OnGetShotBlockType, "MVB_GetShotBlockType");
-    Era::RegisterHandler(OnSetAiControl, "MVB_SetAIControl");
-    Era::RegisterHandler(OnGetAiControl, "MVB_GetAIControl");
-    Era::RegisterHandler(OnSetAiControlType, "MVB_SetAIControlType");
-    Era::RegisterHandler(OnGetAiControlType, "MVB_GetAIControlType");
     Era::RegisterHandler(OnFirstTurnBg1, "MVB_FirstTurnBG1");
     Era::RegisterHandler(OnSiegeDamage, "MVB_SiegeDamage");
     Era::RegisterHandler(OnGetSiegeWall, "MVB_GetSiegeWall");
@@ -686,23 +445,6 @@ void InstallRuleHooks(PatcherInstance *pi)
 
     if (CodeMatches(0x473DA7, "8B 43 3C 85 C0") && pi->WriteLoHook(0x473DA7, HookBeforeTurnDecision))
         hookBits |= HOOK_FIRST_TURN;
-
-    if (spliceable(0x474520, "55 8B EC 56 57") &&
-        pi->WriteHiHook(0x474520, SPLICE_, THISCALL_, HookIsAiControlled))
-        hookBits |= HOOK_AI_CONTROL;
-
-    if (spliceable(0x4670F0, "55 8B EC 8B 45 08") &&
-        pi->WriteHiHook(0x4670F0, SPLICE_, THISCALL_, HookWallPenalty))
-        hookBits |= HOOK_SHOT_BLOCK;
-
-    const UINT8 strike = ByteAt(0x441AE5);
-    if ((strike == 0xE8 || strike == 0xE9) && CodeMatches(0x441AEA, "C7 87 90 04 00 00"))
-    {
-        if (const UINT target = CallTarget(0x441B5D))
-            retaliationCall = target;
-        if (pi->WriteLoHook(0x441AE5, HookBeforeMeleeStrike) && pi->WriteLoHook(0x441AEA, HookAfterMeleeStrike))
-            hookBits |= HOOK_FIRST_STRIKE;
-    }
 
     // A site is only taken over when its call still goes to RandomRange, or to WoG's NoMagic (emulated in the hook);
     // a call another mod redirected elsewhere is left alone.

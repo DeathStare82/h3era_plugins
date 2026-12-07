@@ -1,0 +1,101 @@
+ZVSE2
+
+; Combat_MvStackAbility (MV_StackAbility) examples. Put this file into the Data\s folder of a test map or mod.
+; Only Example 0 is on. To turn an example on, replace the first character * with ! on its lines.
+; Creature numbers 150..156 and DEF names (MyFxOut.def ...) are placeholders: put your own.
+;
+; Every ability has unit functions (a creature type, for the whole game session) and stack functions (one stack,
+; for the battle). A stack without its own setting always follows its unit, so stacks summoned or cloned during
+; the battle have their unit's abilities too. Stack value 1 = has it, 0 = has it not (even a creature that has it
+; in the game), -1 = follow the unit again. Unit value -1 = as the game.
+
+; Example 0 (on): in every battle, show whether all parts of the plugin are connected.
+;   Expected: version 2, hooks 32767 (= all). MvStackAbility.log (next to the game's exe) lists every place the
+;   plugin hooks, what it found there and which parts are on.
+!?BA0;
+!!FU(MSA_Debug):P?y1/?y2/?y3;
+!!IF:M^MV_StackAbility: version %y1, hooks %y2 (%y3 = all)^;
+
+; Example 1 (off): unit abilities. 32/33 Stone/Iron Golems strike first (switch the Typhon editor's first strike
+;   off for them), 41 Titans block enemy shots, creature 150 is always moved by the AI.
+;   Unit settings last for the whole game session; setting them before every battle also covers saved games.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetUnitFirstStrike):P32/1;
+*!FU(MSA_SetUnitFirstStrike):P33/1;
+*!FU(MSA_SetUnitShotBlock):P41/1;
+*!FU(MSA_SetUnitAIControl):P150/1;
+
+; Example 2 (off): a unit ability taken away from one stack. Every Stone Golem (32) strikes first, except the
+;   golems of side 1's first stack (stack 21). At each turn the stack's state is shown:
+;   has it (y1), its own setting (y2: -1 = follows its unit).
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetUnitFirstStrike):P32/1;
+*!FU(MSA_SetStackFirstStrike):P21/0;
+*?FU(MVB_OnTurnStart);
+*!BMx1:T?y3;
+*!FU&y3<>32:E;
+*!FU(MSA_GetStackFirstStrike):Px1/?y1/?y2;
+*!IF:M^Stack %x1: first strike %y1, own setting %y2^;
+
+; Example 3 (off): summoned stacks get their unit's ability by themselves. Air Elementals (112) strike first;
+;   an Air Elemental stack summoned in the middle of the battle shows 1 at its first turn.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetUnitFirstStrike):P112/1;
+*?FU(MVB_OnTurnStart);
+*!BMx1:T?y3;
+*!FU&y3<>112:E;
+*!FU(MSA_GetStackFirstStrike):Px1/?y1/?y2;
+*!IF:M^Air Elementals (stack %x1): first strike %y1, own setting %y2^;
+
+; Example 4 (off): one stack of creature 150 is moved by the AI from its turn on (stack function).
+*?FU(MVB_OnTurnStart);
+*!BMx1:T?y2;
+*!FU(MSA_SetStackAIControl)&y2=150:Px1/1;
+
+; Example 5 (off): creature 150 teleports like a Devil, with an effect at both ends.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetUnitTeleport):P150/1;
+*!FU(MSA_SetUnitTeleportFx):P150/^MyFxOut.def^/^MyFxIn.def^/^TELPTOUT.wav^/^TELPTIN.wav^/1;
+
+; Example 6 (off): spell abilities.
+;   150 casts like a Faerie Dragon: power 8 per creature, 3 casts, expert level, Ice Bolt or Slow.
+;   151 resurrects like an Archangel: 150 hit points per creature.
+;   152 casts a mass spell every 2 rounds like an Enchanter: duration 5, Haste, Bless or Stone Skin.
+;   Stone Golems (32) take 90% less damage from spells.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetUnitCaster):P150/1/8/3/3;
+*!FU(MSA_SetUnitCasterSpells):P150/2/16/1/54/1;
+*!FU(MSA_SetUnitResurrector):P151/1/150;
+*!FU(MSA_SetUnitEnchanter):P152/1/5/2;
+*!FU(MSA_SetUnitEnchanterSpells):P152/3/53/2/41/1/46/1;
+*!FU(MSA_SetUnitSpellReduce):P32/90;
+
+; Example 7 (off): resurrection targets.
+;   153 repairs war machines (whom 2): 300 hit points per creature, twice per battle. The AI uses it too.
+;   154 raises undead and non-living creatures (whom 1) of level 5 or lower.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetUnitResurrector):P153/1/300/2/2;
+*!FU(MSA_SetUnitResurrector):P154/1/0/0/1/5;
+
+; Example 8 (off): shooter abilities. 155 shoots with enemies next to it, without range or wall penalties, and
+;   its shots are death clouds. 156 shoots the Enchanters' ray of light instead of its own missile.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetUnitCloseShot):P155/1;
+*!FU(MSA_SetUnitNoRangePenalty):P155/1;
+*!FU(MSA_SetUnitNoWallPenalty):P155/1;
+*!FU(MSA_SetUnitAreaShot):P155/2;
+*!FU(MSA_SetUnitEnchanterMissile):P156/1;
+
+; Example 9 (off): what a unit has, the game's own abilities included. The real Faerie Dragon (134) shows 1 with
+;   setting -1 (as the game); after MSA_SetUnitCaster 134/0 it shows 0 with setting 0.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_GetUnitCaster):P134/?y1/?y2;
+*!IF:M^Faerie Dragon: casts %y1, setting %y2^;
+
+; Example 10 (off): resurrection with fewer hit points than one creature has. It is on by default; this keeps it
+;   for heroes' spells (Resurrection, Animate Dead, Sacrifice) and turns it off for Archangels and stacks given
+;   their ability, then shows both settings.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MSA_SetPartialResurrect):P1/0;
+*!FU(MSA_GetPartialResurrect):P?y1/?y2;
+*!IF:M^partial resurrection: spells %y1, creatures %y2^;

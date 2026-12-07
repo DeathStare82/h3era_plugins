@@ -1,17 +1,6 @@
 {
   "mv_battle_erm": {
     "hooks": {
-      "creature_spells": 1,
-      "caster_controls": 1,
-      "ability_turn": 1,
-      "resurrector": 1,
-      "spell_reduce": 1,
-      "close_shot": 1,
-      "no_range_penalty": 1,
-      "no_wall_penalty": 1,
-      "area_shot": 1,
-      "enchanter_missile": 1,
-      "partial_raise": 1,
       "ai_value": 1,
       "ai_shooter_target": 1,
       "ai_melee_target": 1

@@ -11,10 +11,9 @@ LPCSTR instanceName = "EraPlugin." PROJECT_NAME ".daemon_n";
 
 static _ERH_(OnAfterWog)
 {
-    // After WoG has put its own patches in, so the byte checks see the final code. The creature abilities and the
-    // AI are hooked later, at the first battle (mvb::InstallLateHooks): some mods (and the HD mod) patch the game
-    // after this event, and a patch written over one of those hooks is the likely cause of the crash on entering a
-    // battle reported with versions 11 to 15.
+    // After WoG has put its own patches in, so the byte checks see the final code. The AI is hooked later, at the
+    // first battle (mvb::InstallLateHooks): some mods patch the game after this event, and a patch written over a
+    // hook crashed versions 11 to 15 on entering a battle (typhonz.era and another mod 3 bytes after an ability hook).
     mvb::Log("Game start: rule hooks");
     mvb::InstallRuleHooks(_PI);
     mvb::InstallExtraHooks(_PI);
@@ -64,7 +63,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             mvb::RegisterStackFunctions();
             mvb::RegisterRules();
             mvb::RegisterExtras();
-            mvb::RegisterAbilities();
             mvb::RegisterAi();
         }
     case DLL_THREAD_ATTACH:

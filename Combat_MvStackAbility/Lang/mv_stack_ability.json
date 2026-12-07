@@ -1,0 +1,21 @@
+{
+  "mv_stack_ability": {
+    "hooks": {
+      "ai_control": 1,
+      "first_strike": 1,
+      "shot_block": 1,
+      "teleport": 1,
+      "creature_spells": 1,
+      "caster_controls": 1,
+      "ability_turn": 1,
+      "resurrector": 1,
+      "spell_reduce": 1,
+      "close_shot": 1,
+      "no_range_penalty": 1,
+      "no_wall_penalty": 1,
+      "area_shot": 1,
+      "enchanter_missile": 1,
+      "partial_raise": 1
+    }
+  }
+}

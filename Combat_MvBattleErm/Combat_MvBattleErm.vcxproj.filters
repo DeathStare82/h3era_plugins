@@ -37,9 +37,6 @@
     <ClCompile Include="MvExtras.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="MvAbilities.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="MvAI.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -50,5 +47,6 @@
   <ItemGroup>
     <None Include="README_KO.md" />
     <None Include="mv_battle_erm_examples.erm" />
+    <None Include="Lang\mv_battle_erm.json" />
   </ItemGroup>
 </Project>
