@@ -149,6 +149,8 @@ jobs:
         run: |
           mkdir "%GITHUB_WORKSPACE%\package\mv_battle_erm\eraplugins"
           for %%f in ("%GITHUB_WORKSPACE%\out\mv_battle_erm\*.era" "%GITHUB_WORKSPACE%\out\mv_battle_erm\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_battle_erm\eraplugins\"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_battle_erm\Lang"
+          copy /y "Combat_MvBattleErm\Lang\mv_battle_erm.json" "%GITHUB_WORKSPACE%\package\mv_battle_erm\Lang\"
           copy /y "Combat_MvBattleErm\README_KO.md" "%GITHUB_WORKSPACE%\package\mv_battle_erm\"
           copy /y "Combat_MvBattleErm\mv_battle_erm_examples.erm" "%GITHUB_WORKSPACE%\package\mv_battle_erm\"
           dir /s /b "%GITHUB_WORKSPACE%\package\mv_battle_erm"
@@ -158,6 +160,31 @@ jobs:
         with:
           name: mv_battle_erm
           path: package/mv_battle_erm/
+          if-no-files-found: error
+
+      # 크리처·부대 능력 플러그인(Combat_MvStackAbility): MV_BattleErm 에서 떼어 낸 능력 함수(MSA_)
+      - name: Build MvStackAbility (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild Combat_MvStackAbility\Combat_MvStackAbility.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\mv_stack_ability\ /v:minimal
+
+      - name: Package MvStackAbility (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\mv_stack_ability\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_stack_ability\Lang"
+          for %%f in ("%GITHUB_WORKSPACE%\out\mv_stack_ability\*.era" "%GITHUB_WORKSPACE%\out\mv_stack_ability\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_stack_ability\eraplugins\"
+          copy /y "Combat_MvStackAbility\Lang\mv_stack_ability.json" "%GITHUB_WORKSPACE%\package\mv_stack_ability\Lang\"
+          copy /y "Combat_MvStackAbility\README_KO.md" "%GITHUB_WORKSPACE%\package\mv_stack_ability\"
+          copy /y "Combat_MvStackAbility\mv_stack_ability_examples.erm" "%GITHUB_WORKSPACE%\package\mv_stack_ability\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\mv_stack_ability"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mv_stack_ability
+          path: package/mv_stack_ability/
           if-no-files-found: error
       # 미사일 부드럽게 플러그인(Combat_SmoothMissiles): 맨 끝에 두고, 앞 단계가 실패해도 이 세 단계는 실행됨
       - name: Build SmoothMissiles (x86 Release)
@@ -181,29 +208,4 @@ jobs:
         with:
           name: smooth_missiles
           path: package/smooth_missiles/
-          if-no-files-found: error
-      # 마법·전투 연출 플러그인(Combat_SpellEffects, 예전 이름 Combat_H2SpellEffects): 앞 단계가 실패해도 이 세 단계는 실행됨
-      - name: Build SpellEffects (x86 Release)
-        if: ${{ !cancelled() }}
-        shell: cmd
-        run: msbuild Combat_SpellEffects\Combat_SpellEffects.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\spell_effects\ /v:minimal
-
-      - name: Package SpellEffects (mod folder layout)
-        if: ${{ !cancelled() }}
-        shell: cmd
-        run: |
-          mkdir "%GITHUB_WORKSPACE%\package\spell_effects\eraplugins"
-          mkdir "%GITHUB_WORKSPACE%\package\spell_effects\Lang"
-          mkdir "%GITHUB_WORKSPACE%\package\spell_effects\Data"
-          for %%f in ("%GITHUB_WORKSPACE%\out\spell_effects\*.era" "%GITHUB_WORKSPACE%\out\spell_effects\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\spell_effects\eraplugins\"
-          copy /y "Combat_SpellEffects\Lang\spell_effects.json" "%GITHUB_WORKSPACE%\package\spell_effects\Lang\"
-          copy /y "Combat_SpellEffects\README_KO.md" "%GITHUB_WORKSPACE%\package\spell_effects\"
-          if exist "Combat_SpellEffects\Data\*.def" copy /y "Combat_SpellEffects\Data\*.def" "%GITHUB_WORKSPACE%\package\spell_effects\Data\"
-          dir /s /b "%GITHUB_WORKSPACE%\package\spell_effects"
-
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: spell_effects
-          path: package/spell_effects/
           if-no-files-found: error
