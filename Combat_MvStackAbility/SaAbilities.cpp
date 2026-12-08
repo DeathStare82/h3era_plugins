@@ -53,7 +53,10 @@ constexpr UINT AI_ARCHANGEL = 0x421484;
 constexpr UINT AI_FAERIE = 0x4214BA;
 constexpr UINT AI_NONE = 0x4214D5;
 constexpr UINT AI_RESURRECT_TYPE = 0x4211AD;  // in 0x421180: "mov eax,[edi+34h]; mov [ebp-10h],esi", then 13 or 51
-constexpr UINT AI_RESURRECT_TYPE_NEXT = 0x4211B3;
+constexpr UINT AI_RESURRECT_TYPE_NEXT = 0x4211B3; // the type test ("cmp eax,0Dh"; typhonz.era has its jump there)
+constexpr UINT AI_RESURRECT_CHARGES = 0x4211BD;   // after the type test: "mov eax,[edi+0DCh]; test eax,eax; jg"
+constexpr UINT AI_CASTER_POWER = 0x4210F0;    // in 0x421080 (the AI's Faerie Dragon plan): "mov eax,[edi+4Ch];
+constexpr UINT AI_CASTER_POWER_NEXT = 0x4210F6; //  lea edx,[eax+eax*4]": the spell power it rates, 5 per creature
 constexpr UINT F_KEY_TYPE = 0x4755E7;         // "cmp ecx,86h": ecx = type of the stack whose turn it is
 constexpr UINT CURSOR_TARGET_SIDE = 0x476058; // "cmp ecx,[esi+132C0h]": edi caster, [ebp+8] hex, ecx target side
 constexpr UINT CURSOR_CAST = 0x476044;        // returns cursor 0x14 (cast)
@@ -95,6 +98,7 @@ constexpr UINT ENEMY_NEXT_TO = 0x4691E0;      // (combat, stack, hex, flag) -> B
 constexpr UINT WALL_PENALTY = 0x4670F0;       // (combat, shooter, fromHex, toHex) -> BOOL8
 constexpr UINT RANGE_PENALTY = 0x4671E0;      // (combat, shooter, target) -> BOOL8
 constexpr UINT SHOT_KIND = 0x43F729;          // "mov eax,[esi+34h]; cmp eax,2Dh": esi shooter, edi target, ebx 0
+                                              // (or 3 bytes later, after the load: see InstallAbilityHooks)
 constexpr UINT SHOT_FIREBALL = 0x43F735;
 constexpr UINT SHOT_PHYSICAL = 0x43F870;      // the fireball's hits without its animation ([ebp-14h] = -1)
 constexpr UINT SHOT_SINGLE = 0x43FA31;
@@ -637,6 +641,10 @@ int __stdcall HookAiDispatch(LoHook *, HookContext *c)
     return NO_EXEC_DEFAULT;
 }
 
+// Where a resurrecting stack goes on in the AI's plan: past the type test when it is untouched there. Another mod's
+// jump on that test (typhonz.era) may look at the stack's own type and turn any creature it does not know away.
+UINT aiResurrectNext = AI_RESURRECT_TYPE_NEXT;
+
 int __stdcall HookAiResurrectType(LoHook *, HookContext *c)
 {
     MSA_FIRST_CALL("HookAiResurrectType");
@@ -645,7 +653,22 @@ int __stdcall HookAiResurrectType(LoHook *, HookContext *c)
         return EXEC_DEFAULT;
     *reinterpret_cast<INT32 *>(c->ebp - 0x10) = c->esi;
     c->eax = ARCHANGEL; // the AI's resurrection plan (0x421180) for this stack
-    c->return_address = AI_RESURRECT_TYPE_NEXT;
+    c->return_address = aiResurrectNext;
+    return NO_EXEC_DEFAULT;
+}
+
+// The AI rates a caster's spell at 5 power per creature, as the Faerie Dragons'; this uses the stack's own.
+int __stdcall HookAiCasterPower(LoHook *, HookContext *c)
+{
+    MSA_FIRST_CALL("HookAiCasterPower");
+    H3CombatCreature *stack = reinterpret_cast<H3CombatCreature *>(c->edi);
+    if (KindOf(stack) != KIND_FAERIE)
+        return EXEC_DEFAULT;
+    const INT32 count = Field<INT32>(stack, st::COUNT);
+    const INT64 power = INT64(count) * CasterFor(stack).power;
+    c->eax = count;
+    c->edx = INT32((std::min)(power, INT64(0x7FFFFFFF)));
+    c->return_address = AI_CASTER_POWER_NEXT;
     return NO_EXEC_DEFAULT;
 }
 
@@ -1651,6 +1674,9 @@ void InstallAbilityHooks(PatcherInstance *pi)
             LoHookAt(pi, "hint table", HINT_DISPATCH, HookHintDispatch) &&
             LoHookAt(pi, "AI spell table", AI_DISPATCH, HookAiDispatch))
             hookBits |= HOOK_CREATURE_SPELLS;
+        // Not needed for the rest: without it the AI only rates the spell at 5 power per creature.
+        if ((hookBits & HOOK_CREATURE_SPELLS) && SiteReady("AI caster power", AI_CASTER_POWER, "8B 47 4C 8D 14 80", true))
+            LoHookAt(pi, "AI caster power", AI_CASTER_POWER, HookAiCasterPower);
     }
     LogGroup("creature_spells", HOOK_CREATURE_SPELLS);
 
@@ -1683,6 +1709,12 @@ void InstallAbilityHooks(PatcherInstance *pi)
             LoHookAt(pi, "resurrection hp", CAST_HIT_POINTS, HookCastHitPoints) &&
             LoHookAt(pi, "AI resurrection", AI_RESURRECT_TYPE, HookAiResurrectType))
             hookBits |= HOOK_RESURRECTOR;
+        if ((hookBits & HOOK_RESURRECTOR) && CodeMatches(AI_RESURRECT_CHARGES, "8B 87 DC 00 00 00 85 C0 7F"))
+            aiResurrectNext = AI_RESURRECT_CHARGES;
+        Log("  %-24s 0x%06X  %s  %s", "AI resurrection goes on", aiResurrectNext,
+            CodeBytes(AI_RESURRECT_TYPE_NEXT, 10).c_str(),
+            aiResurrectNext == AI_RESURRECT_CHARGES ? "after the type test (original there)"
+                                                    : "at the type test (the code after it is changed)");
     }
     LogGroup("resurrector", HOOK_RESURRECTOR);
 
@@ -1699,11 +1731,17 @@ void InstallAbilityHooks(PatcherInstance *pi)
         HiHookAt(pi, "wall penalty", WALL_PENALTY, THISCALL_, HookWallPenalty))
         hookBits |= HOOK_NO_WALL_PENALTY;
     LogGroup("no_wall_penalty", HOOK_NO_WALL_PENALTY);
-    if (HookSwitch("area_shot") && SiteReady("shot kind", SHOT_KIND, "8B 46 34 83 F8 2D", true) &
-                                       SiteReadyAfter("AI area shooter", AI_AREA_SHOT, "8B 40 34", "83 F8 2D 74") &
-                                       SiteReady("AI area hit", AI_AREA_HIT, "8B 87 84 00 00 00", true))
+    // The shot kind: on the type load, or right after it when another mod's jump is there and the load is untouched
+    // (typhonz.era alone has its jump at 0x43F72C; Combat_SwitchingCreatureAction hooks the load itself and keeps
+    // typhonz.era's jump in its bridge). HookShotKind works at either place.
+    const UINT shotKindAt = CodeMatches(SHOT_KIND, "8B 46 34") && CodeMatches(SHOT_KIND + 3, "E9") ? SHOT_KIND + 3 : SHOT_KIND;
+    if (HookSwitch("area_shot") &&
+        (shotKindAt == SHOT_KIND ? SiteReady("shot kind", SHOT_KIND, "8B 46 34 83 F8 2D", true)
+                                 : SiteReadyAfter("shot kind", shotKindAt, "8B 46 34", "83 F8 2D 0F 85")) &
+            SiteReadyAfter("AI area shooter", AI_AREA_SHOT, "8B 40 34", "83 F8 2D 74") &
+            SiteReady("AI area hit", AI_AREA_HIT, "8B 87 84 00 00 00", true))
     {
-        if (LoHookAt(pi, "shot kind", SHOT_KIND, HookShotKind) && LoHookAt(pi, "AI area shooter", AI_AREA_SHOT, HookAiAreaShot) &&
+        if (LoHookAt(pi, "shot kind", shotKindAt, HookShotKind) && LoHookAt(pi, "AI area shooter", AI_AREA_SHOT, HookAiAreaShot) &&
             LoHookAt(pi, "AI area hit", AI_AREA_HIT, HookAiAreaHit))
             hookBits |= HOOK_AREA_SHOT;
     }

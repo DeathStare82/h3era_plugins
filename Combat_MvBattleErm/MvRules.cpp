@@ -359,7 +359,8 @@ void __stdcall OnGetSiegeWall(Era::TEvent *)
 }
 
 // !!FU(MVB_Debug):P?(version)/?(active hooks)/?(resist sites)/?(first-turn BG1 on, 0 by default)/?(combat window x)/?(y)/
-//                   ?(luck/morale checks that met changed game code: 1 melee luck, 2 shot luck, 4 good, 8 bad morale);
+//                   ?(luck/morale checks that met changed game code: 1 melee luck, 2 shot luck, 4 good, 8 bad morale)/
+//                   ?(spell damage sites, 11; 0 before the first battle);
 void __stdcall OnDebug(Era::TEvent *)
 {
     Era::x[1] = PLUGIN_VERSION;
@@ -373,6 +374,7 @@ void __stdcall OnDebug(Era::TEvent *)
     Era::x[5] = originX;
     Era::x[6] = originY;
     Era::x[7] = INT32(RollFallbacks());
+    Era::x[8] = spellDamageSites;
 }
 
 void NewBattleTurns()
@@ -416,6 +418,7 @@ void ResetGameState()
     ResetExtraGame();
     ResetAiGame();
     ResetAnimationGame();
+    ResetSpellDamageGame();
 }
 
 void RegisterRules()

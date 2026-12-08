@@ -14,7 +14,7 @@
 
 namespace msa
 {
-constexpr INT32 PLUGIN_VERSION = 2;
+constexpr INT32 PLUGIN_VERSION = 4;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;

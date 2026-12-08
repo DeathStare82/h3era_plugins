@@ -11,7 +11,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 17;
+constexpr INT32 PLUGIN_VERSION = 18;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -200,10 +200,12 @@ enum HookBit : UINT
     HOOK_AI_VALUE = 1 << 11,        // the combat AI's value of a stack (MVB_SetAIValue)
     HOOK_AI_SHOOTER_TARGET = 1 << 12, // AI shooters shoot priority targets first (MVB_SetAITarget)
     HOOK_AI_MELEE_TARGET = 1 << 13,   // AI melee stacks attack priority targets first (MVB_SetAITarget)
-    HOOK_ALL = (1 << 14) - 1,
+    HOOK_SPELL_DAMAGE = 1 << 14,      // all spell damage sites (MVB_OnSpellDamage, MVB_SetSpellNullify)
+    HOOK_ALL = (1 << 15) - 1,
 };
 extern UINT hookBits;
-extern INT32 resistSites; // number of resist roll sites hooked (9 expected)
+extern INT32 resistSites;      // number of resist roll sites hooked (9 expected)
+extern INT32 spellDamageSites; // number of spell damage sites hooked (11 expected)
 bool CodeMatches(UINT address, const char *hexBytes);
 bool IsCallTo(UINT address, UINT target);
 UINT CallTarget(UINT address); // target of "call rel32" at address, 0 if not a call
@@ -257,6 +259,9 @@ void ResetExtraBattle(); // per battle data of MvExtras.cpp
 void ResetExtraGame();   // per game data of MvExtras.cpp
 void RegisterAi();
 void InstallAiHooks(PatcherInstance *pi);
+void RegisterSpellDamage();
+void InstallSpellDamageHooks(PatcherInstance *pi); // at the first battle, with the AI hooks
+void ResetSpellDamageGame();
 // AI: hooked at the first battle, after every other mod has put its patches in.
 void InstallLateHooks(PatcherInstance *pi);
 void ResetAiBattle();

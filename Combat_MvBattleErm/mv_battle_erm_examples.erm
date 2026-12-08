@@ -5,13 +5,13 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 17, hooks 16383, resist sites 9 (first-turn BG1 is 0 = off unless a script turns it on).
-;   The AI part is connected at the start of the first battle; MvBattleErm.log (next to the game's exe) lists
-;   every place the plugin hooks there, what it found and which parts are on.
-;   Creature and stack abilities are in the MV_StackAbility plugin (mv_stack_ability_examples.erm).
+;   Expected: version 18, hooks 32767, resist sites 9, spell damage sites 11 (first-turn BG1 is 0 = off unless a
+;   script turns it on). The AI and spell damage parts are connected at the start of the first battle;
+;   MvBattleErm.log (next to the game's exe) lists every place the plugin hooks there, what it found and which
+;   parts are on. Creature and stack abilities are in the MV_StackAbility plugin (mv_stack_ability_examples.erm).
 !?BA0;
-!!FU(MVB_Debug):P?y1/?y2/?y3/?y4;
-!!IF:M^MV_BattleErm: version %y1, hooks %y2 (16383 = all), resist sites %y3 (9 = all), first-turn BG1 %y4^;
+!!FU(MVB_Debug):P?y1/?y2/?y3/?y4/?y5/?y6/?y7/?y8;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (32767 = all), resist sites %y3 (9 = all), spell damage sites %y8 (11 = all), first-turn BG1 %y4^;
 
 ; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
 ;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
@@ -184,3 +184,22 @@ ZVSE2
 *!BM0:N?y1;
 *!FU(MVB_SetAIValue)&y1<10:P0/10000;
 *!FU(MVB_SetAIValue)&y1>=10:P0/-1;
+
+; Example 21 (off): a spell shield (v18). Stack 0 takes no damage from spells: no hit points or creatures lost, no
+;   "getting hit" animation, and a Clone stays (the game ends a clone at any hit). Every spell hit on a shielded
+;   stack is reported; this is where a script lowers the shield (here: 3 hits, counted in v1000).
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVB_SetSpellNullify):P0/1;
+*!VRv1000:S3;
+*?FU(MVB_OnSpellDamage)&x2=0/x4=1;
+*!VRv1000:-1;
+*!IF:M^Stack 0: the shield stopped %x3 damage of spell %x1 (%x6 creatures would have died). Hits left: %v1000^;
+*!FU(MVB_SetSpellNullify)&v1000<=0:P0/0;
+
+; Example 21b (off): the trigger alone, without the stack setting: creature 150 takes half the damage of every
+;   spell, and none at all from Armageddon (26).
+*?FU(MVB_OnSpellDamage);
+*!BMx2:T?y1;
+*!FU&y1<>150:E;
+*!VRx3::2;
+*!VRx4&x1=26:S1;
