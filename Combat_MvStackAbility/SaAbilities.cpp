@@ -27,7 +27,7 @@ constexpr INT32 UNLIMITED_CHARGES = 999999;
 // Faerie Dragon's or the Archangel's entry of each table, or to "nothing" when the ability was taken away.
 // Three of the tables (and the turn start and the AI's area shooters below) are hooked right after the instruction
 // that loads the creature type, not on it: other creature mods put their own jump exactly there (typhonz.era: the
-// three tables and the AI's area shooters; Combat_MVStackActions: the turn start). A hook on the same
+// three tables and the AI's area shooters; Combat_SwitchingCreatureAction: the turn start). A hook on the same
 // address is shared with theirs (patcher_x86 keeps their jump and runs it after the plugin's hook when the plugin
 // leaves the stack to the game); a hook 3 bytes earlier would cut through their jump and crash the game.
 // Faerie Dragons get a random offensive spell each turn (0x447230 from the table at 0x63B850, called at 0x46511E)
@@ -67,9 +67,17 @@ constexpr UINT CAN_CAST = 0x4473E0;           // (stack, hex) -> BOOL8
 constexpr UINT RESURRECT_AMOUNT = 0x447050;   // (caster, corpse) -> creatures
 constexpr UINT CAN_RESURRECT_AT = 0x4470F0;   // (caster, hex) -> BOOL8: corpse hexes (cursor 0x4761D8)
 constexpr UINT CORPSE_AT = 0x5A3FD0;          // (combat, side, hex, 1 = creature) -> stack with dead creatures there
+// (combat, spell, caster side, stack, 1, 1) -> BOOL8: may this spell work on the stack (0x5A83A0 > 0)? It refuses
+// Anti-Magic of a high enough level, Cursed Ground, Recanter's Cloak, too few hit points to raise one (0x5A881C),
+// and the other rules of the game. The Archangels' finder 0x5A3FD0 asks it about Resurrection; caster creatures
+// ask it about their spell (0x4476D4).
+constexpr UINT SPELL_CAN_AFFECT = 0x5A3F90;
+constexpr INT32 RESURRECTION = 38;            // level 4
+constexpr INT32 ANIMATE_DEAD = 39;            // level 3
 constexpr UINT SPELLS_ALLOWED = 0x41FA10;     // (combat, side, 0) -> BOOL8
 constexpr UINT CAST_SPELL = 0x5A0140;         // (combat, spell, hex, casterKind 1 = creature, -1, level, power)
-constexpr UINT SPELL_USEFUL = 0x4477A0;       // fastcall (spell, stack) -> BOOL8 (the Enchanters' test)
+constexpr UINT SPELL_USEFUL = 0x4477A0;       // fastcall (spell, stack) -> BOOL8 (the Enchanters' test; it asks
+                                              // 0x5A3F90 first, so Anti-Magic and immunities are in it)
 constexpr UINT CREATURE_NAME = 0x43FE20;      // fastcall (type, count) -> name
 constexpr UINT ADD_LOG_TEXT = 0x4729D0;       // (combat dialog, text, 1, 0)
 constexpr UINT CREATURE_TABLE = 0x6747B0;     // pointer: 0x74 bytes per type, +0x68 spell charges
@@ -769,6 +777,18 @@ bool MayResurrect(H3CombatManager *combat, H3CombatCreature *caster, H3CombatCre
     }
 }
 
+// The spell a body is raised as, for the game's rules on what it may work on: Resurrection for the living (as the
+// Archangels'), Animate Dead for the undead and every other creature that is not alive (war machines included).
+INT32 RaiseSpell(const H3CombatCreature *target)
+{
+    return (Field<UINT32>(target, st::FLAGS) & LIVING) ? RESURRECTION : ANIMATE_DEAD;
+}
+
+bool SpellMayRaise(H3CombatManager *combat, INT32 side, H3CombatCreature *target)
+{
+    return THISCALL_6(BOOL8, SPELL_CAN_AFFECT, combat, RaiseSpell(target), side, target, 1, 1) != 0;
+}
+
 HiHook *corpseAtHook = nullptr;
 
 // The game's own finder (with WoG's resistance rules), for the Archangels' kind.
@@ -780,6 +800,7 @@ H3CombatCreature *GameCorpseAt(H3CombatManager *combat, INT32 side, INT32 hex)
 
 // 0x5A3FD0 with the resurrector's choice of creatures: a stack with losses standing there, else the newest
 // body lying there whose other half has room (as the game checks, +0x3C: 0 the hex to the right, 1 to the left).
+// Every one is asked, as the game asks for the Archangels, whether the spell it is raised as may work on it.
 H3CombatCreature *ResurrectTarget(H3CombatManager *combat, H3CombatCreature *caster, INT32 side, INT32 hex)
 {
     if (!combat || hex < 0 || hex >= HEXES)
@@ -796,7 +817,7 @@ H3CombatCreature *ResurrectTarget(H3CombatManager *combat, H3CombatCreature *cas
         H3CombatCreature *stack = StackById(combat, square.stackSide * SIDE_STACKS + square.stackIndex);
         if (stack && square.stackSide == side &&
             Field<INT32>(stack, st::COUNT) < Field<INT32>(stack, st::COUNT_AT_START) &&
-            MayResurrect(combat, caster, stack, setting))
+            MayResurrect(combat, caster, stack, setting) && SpellMayRaise(combat, side, stack))
             return stack;
         return nullptr;
     }
@@ -807,7 +828,7 @@ H3CombatCreature *ResurrectTarget(H3CombatManager *combat, H3CombatCreature *cas
         if (square.deadStackSide[i] != side)
             continue;
         H3CombatCreature *body = StackById(combat, square.deadStackSide[i] * SIDE_STACKS + square.deadStackIndex[i]);
-        if (!MayResurrect(combat, caster, body, setting))
+        if (!MayResurrect(combat, caster, body, setting) || !SpellMayRaise(combat, side, body))
             continue;
         const INT32 part = square.belongsToAttacker[i];
         const INT32 other = part == 0 ? hex + 1 : part == 1 ? hex - 1 : -1;
@@ -1000,7 +1021,7 @@ INT32 __stdcall HookWallPenalty(HiHook *h, H3CombatManager *combat, H3CombatCrea
     return original() ? 1 : 0;
 }
 
-// The three kinds as Combat_MVStackActions has them (it uses the same places of the game).
+// The three kinds as Combat_SwitchingCreatureAction has them (it uses the same places of the game).
 int __stdcall HookShotKind(LoHook *, HookContext *c)
 {
     MSA_FIRST_CALL("HookShotKind");
@@ -1732,7 +1753,7 @@ void InstallAbilityHooks(PatcherInstance *pi)
         hookBits |= HOOK_NO_WALL_PENALTY;
     LogGroup("no_wall_penalty", HOOK_NO_WALL_PENALTY);
     // The shot kind: on the type load, or right after it when another mod's jump is there and the load is untouched
-    // (typhonz.era alone has its jump at 0x43F72C; Combat_MVStackActions hooks the load itself and keeps
+    // (typhonz.era alone has its jump at 0x43F72C; Combat_SwitchingCreatureAction hooks the load itself and keeps
     // typhonz.era's jump in its bridge). HookShotKind works at either place.
     const UINT shotKindAt = CodeMatches(SHOT_KIND, "8B 46 34") && CodeMatches(SHOT_KIND + 3, "E9") ? SHOT_KIND + 3 : SHOT_KIND;
     if (HookSwitch("area_shot") &&
@@ -1771,33 +1792,3 @@ void InstallAbilityHooks(PatcherInstance *pi)
     LogGroup("spell_reduce", HOOK_SPELL_REDUCE);
 }
 } // namespace msa
-
-// ------------------------------------------------------------------------------------------------
-// For other plugins (Combat_MVStackActions: which action rows a stack's list shows).
-// MSA_QueryStack(stack id 0..41, what):
-//   what 0: this plugin's version
-//   what 1: creature spell kind now: 0 the game decides, 1 casts like Faerie Dragons, 2 resurrects like Archangels,
-//           -1 its own ability was taken away
-//   what 2: area shot set here: -1 not set (the game / other plugins decide), 0 one target, 1 fire, 2 death cloud,
-//           3 physical
-// -2: not in a battle, no such stack, or an unknown "what".
-// ------------------------------------------------------------------------------------------------
-#pragma comment(linker, "/EXPORT:MSA_QueryStack=_MSA_QueryStack@8")
-extern "C" __declspec(dllexport) INT32 __stdcall MSA_QueryStack(INT32 stackId, INT32 what)
-{
-    if (what == 0)
-        return msa::PLUGIN_VERSION;
-    H3CombatManager *combat = msa::Combat();
-    H3CombatCreature *stack = combat ? msa::StackById(combat, stackId) : nullptr;
-    if (!stack)
-        return -2;
-    switch (what)
-    {
-    case 1:
-        return msa::KindOf(stack);
-    case 2:
-        return msa::TraitSetting(msa::TRAIT_AREA_SHOT, stack);
-    default:
-        return -2;
-    }
-}
