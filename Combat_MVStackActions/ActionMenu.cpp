@@ -1,0 +1,246 @@
+// The list of action modes: one picture drawn into a pcx16 item above the action button.
+// Background: Data\MvActLst.pcx, a 160x160 sheet drawn for this plugin in the manner of the Heroes II panels
+// (leather field, segmented wooden frame, gold studs). It is cut into corners, frame segments and the centre
+// texture, and the panel size is a whole number of segments, so no segment is ever cut.
+#include "pch.h"
+
+namespace switcher
+{
+namespace
+{
+constexpr LPCSTR kPanelArt = "MvActLst.pcx";
+constexpr INT kPad = 4;
+constexpr INT kIconWidth = 46;
+constexpr INT kIconHeight = 36;
+
+struct RowText
+{
+    LPCSTR key;
+    LPCSTR name;
+    LPCSTR sub;
+};
+
+const RowText &RowTexts(eAction action)
+{
+    static const RowText texts[] = {
+        {"none", "Default action", "The game chooses as usual"},
+        {"melee", "Melee attack", "Walk up and attack"},
+        {"shoot", "Shoot", "Shoot one enemy stack"},
+        {"cast", "Creature spell", "Use the creature's spell"},
+        {"move", "Move", "Onto a corpse without raising it"},
+        {"return", "Attack and return", "Back to the starting hex"},
+        {"no_return", "Attack and stay", "Stay next to the target"},
+        {"area_shot", "Area shot", "Choose a hex to hit (G)"},
+        {"breath", "Breath in place", "Enemies up to 2 hexes away (G)"},
+    };
+    const INT index = static_cast<INT>(action);
+    return texts[index >= 0 && index < static_cast<INT>(eAction::COUNT) ? index : 0];
+}
+} // namespace
+
+LPCSTR RowName(eAction action, const H3CombatCreature *stack)
+{
+    char key[64];
+    if (action == eAction::CAST && source::CanResurrect(stack))
+        return Text("row.resurrect.name", "Resurrect");
+    snprintf(key, sizeof(key), "row.%s.name", RowTexts(action).key);
+    return Text(key, RowTexts(action).name);
+}
+
+LPCSTR RowSub(eAction action, const H3CombatCreature *stack)
+{
+    char key[64];
+    if (action == eAction::CAST && source::CanResurrect(stack))
+        return Text("row.resurrect.sub", "Raise a fallen ally");
+    if (action == eAction::AREA_SHOT && stack)
+    {
+        switch (aoe::GetAreaShotType(stack))
+        {
+        case aoe::AreaShotType::FIRE:
+            return Text("row.area_shot.sub_fire", "Fireball - choose a hex (G)");
+        case aoe::AreaShotType::DEATH:
+            return Text("row.area_shot.sub_death", "Death cloud - choose a hex (G)");
+        case aoe::AreaShotType::PHYSICAL:
+            return Text("row.area_shot.sub_physical", "Blast - choose a hex (G)");
+        default:
+            break;
+        }
+    }
+    snprintf(key, sizeof(key), "row.%s.sub", RowTexts(action).key);
+    return Text(key, RowTexts(action).sub);
+}
+
+LPCSTR ActionKey(eAction action)
+{
+    return RowTexts(action).key;
+}
+
+ActionMenu::~ActionMenu()
+{
+    if (item)
+    {
+        H3LoadedPcx16 *canvas = item->GetPcx();
+        item->SetPcx(nullptr);
+        if (canvas)
+            canvas->Destroy();
+    }
+    if (art)
+        art->Dereference();
+    if (nameFont)
+        nameFont->Dereference();
+    if (smallFont)
+        smallFont->Dereference();
+}
+
+INT ActionMenu::HeightFor(size_t rows)
+{
+    const INT needed = 2 * FRAME + 6 + HEADER + static_cast<INT>(rows) * ROW_HEIGHT + 4 + FOOTER + 4;
+    const INT inner = needed - 2 * FRAME;
+    return 2 * FRAME + (inner + SEGMENT - 1) / SEGMENT * SEGMENT;
+}
+
+void ActionMenu::DrawBackground(H3LoadedPcx16 *canvas, INT width, INT h)
+{
+    if (!artTried)
+    {
+        artTried = TRUE;
+        if (!Era::PcxPngExists || Era::PcxPngExists(kPanelArt))
+            art = H3LoadedPcx::Load(kPanelArt);
+        if (art && (art->width != 2 * FRAME + TILE || art->height != 2 * FRAME + TILE))
+        {
+            art->Dereference();
+            art = nullptr;
+        }
+    }
+    if (!art)
+    {
+        // Without the picture: the game's own panel look.
+        canvas->BackgroundRegion(0, 0, width, h, FALSE);
+        canvas->SimpleFrameRegion(0, 0, width, h);
+        return;
+    }
+    const INT sheet = 2 * FRAME + TILE;
+    // Centre: the tileable texture.
+    for (INT y = FRAME; y < h - FRAME; y += TILE)
+        for (INT x = FRAME; x < width - FRAME; x += TILE)
+            art->DrawToPcx16(FRAME, FRAME, (std::min)(TILE, width - FRAME - x), (std::min)(TILE, h - FRAME - y),
+                             canvas, x, y, FALSE);
+    // Frame: whole segments, cycling through the sheet's four so neighbours differ.
+    const INT segments = TILE / SEGMENT;
+    for (INT i = 0, x = FRAME; x < width - FRAME; ++i, x += SEGMENT)
+    {
+        const INT sx = FRAME + (i % segments) * SEGMENT;
+        art->DrawToPcx16(sx, 0, SEGMENT, FRAME, canvas, x, 0, FALSE);
+        art->DrawToPcx16(sx, sheet - FRAME, SEGMENT, FRAME, canvas, x, h - FRAME, FALSE);
+    }
+    for (INT i = 0, y = FRAME; y < h - FRAME; ++i, y += SEGMENT)
+    {
+        const INT sy = FRAME + (i % segments) * SEGMENT;
+        art->DrawToPcx16(0, sy, FRAME, SEGMENT, canvas, 0, y, FALSE);
+        art->DrawToPcx16(sheet - FRAME, sy, FRAME, SEGMENT, canvas, width - FRAME, y, FALSE);
+    }
+    art->DrawToPcx16(0, 0, FRAME, FRAME, canvas, 0, 0, FALSE);
+    art->DrawToPcx16(sheet - FRAME, 0, FRAME, FRAME, canvas, width - FRAME, 0, FALSE);
+    art->DrawToPcx16(0, sheet - FRAME, FRAME, FRAME, canvas, 0, h - FRAME, FALSE);
+    art->DrawToPcx16(sheet - FRAME, sheet - FRAME, FRAME, FRAME, canvas, width - FRAME, h - FRAME, FALSE);
+}
+
+void ActionMenu::Render(const std::vector<ActionRow> &rows, eAction current, LPCSTR title, H3LoadedDef *icons,
+                        INT hovered, const H3CombatCreature *stack)
+{
+    if (!item)
+        return;
+    rowCount = rows.size();
+    const INT h = HeightFor(rows.size());
+    H3LoadedPcx16 *canvas = item->GetPcx();
+    if (!canvas || h != height)
+    {
+        H3LoadedPcx16 *fresh = H3LoadedPcx16::Create(WIDTH, h);
+        if (!fresh)
+            return;
+        item->SetPcx(fresh);
+        if (canvas)
+            canvas->Destroy();
+        canvas = fresh;
+        height = h;
+        item->SetWidth(WIDTH);
+        item->SetHeight(h);
+    }
+    if (!nameFont)
+        nameFont = H3Font::Load("medfont.fnt");
+    if (!smallFont)
+        smallFont = H3Font::Load("smalfont.fnt");
+
+    DrawBackground(canvas, WIDTH, h);
+    const INT needed = 6 + HEADER + static_cast<INT>(rows.size()) * ROW_HEIGHT + 4 + FOOTER;
+    const INT extra = (h - 2 * FRAME - needed) / 2;
+    const INT left = FRAME + kPad;
+    const INT right = WIDTH - FRAME - kPad;
+    INT y = FRAME + 6 + (extra > 0 ? extra : 0);
+
+    if (smallFont)
+    {
+        char header[160];
+        snprintf(header, sizeof(header), Text("menu.title", "%s - actions"), title ? title : "");
+        canvas->TextDraw(nameFont ? nameFont : smallFont, header, left + 2, y, right - left - 60, HEADER,
+                         eTextColor::HIGHLIGHT, eTextAlignment::MIDDLE_LEFT);
+        canvas->TextDraw(smallFont, Text("menu.close", "ESC: close"), right - 70, y, 68, HEADER, eTextColor::REGULAR,
+                         eTextAlignment::MIDDLE_RIGHT);
+    }
+    y += HEADER;
+    contentTop = y;
+
+    for (size_t i = 0; i < rows.size(); ++i, y += ROW_HEIGHT)
+    {
+        const ActionRow &row = rows[i];
+        const bool isCurrent = row.action == current;
+        const INT frame = static_cast<INT>(row.action) * 3 + (row.enabled ? 0 : 2);
+        if (icons && icons->groupsCount && icons->groups[0] && icons->groups[0]->count > frame)
+            icons->DrawToPcx16(0, frame, canvas, left + 2, y + 2);
+        const eTextColor nameColor = !row.enabled ? eTextColor::GRAY : isCurrent ? eTextColor::HIGHLIGHT
+                                                                                    : eTextColor::REGULAR;
+        const INT textX = left + 2 + kIconWidth + 8;
+        const INT textW = right - textX - 52;
+        if (nameFont)
+            canvas->TextDraw(nameFont, RowName(row.action, stack), textX, y + 3, textW, 17, nameColor,
+                             eTextAlignment::MIDDLE_LEFT);
+        if (smallFont)
+        {
+            LPCSTR sub = row.enabled || !row.reason ? RowSub(row.action, stack) : row.reason;
+            canvas->TextDraw(smallFont, sub, textX, y + 21, textW + 40, 15,
+                             row.enabled ? eTextColor::REGULAR : eTextColor::GRAY, eTextAlignment::MIDDLE_LEFT);
+            if (isCurrent)
+                canvas->TextDraw(smallFont, Text("menu.current", "current"), right - 52, y + 3, 34, 17,
+                                 eTextColor::HIGHLIGHT, eTextAlignment::MIDDLE_RIGHT);
+            if (i < 9)
+            {
+                const char number[] = {static_cast<char>('1' + i), '\0'};
+                canvas->TextDraw(smallFont, number, right - 14, y + 3, 12, 17,
+                                 row.enabled ? eTextColor::HIGHLIGHT : eTextColor::GRAY, eTextAlignment::MIDDLE_RIGHT);
+            }
+        }
+        if (isCurrent)
+            canvas->DrawFrame(left, y, right - left, ROW_HEIGHT, 255, 255, 0);
+        else if (static_cast<INT>(i) == hovered && row.enabled)
+            canvas->DrawFrame(left, y, right - left, ROW_HEIGHT, 160, 110, 50);
+    }
+
+    if (smallFont)
+    {
+        y += 4;
+        char footer[160];
+        snprintf(footer, sizeof(footer), Text("menu.footer", "1-%d: choose, ALT: next, right-click: about"),
+                  static_cast<INT>((std::min)(rows.size(), static_cast<size_t>(9))));
+        canvas->TextDraw(smallFont, footer, left + 2, y, right - left - 4, FOOTER, eTextColor::REGULAR,
+                         eTextAlignment::MIDDLE_CENTER);
+    }
+}
+
+INT ActionMenu::RowAt(INT x, INT y) const
+{
+    if (x < FRAME || x >= WIDTH - FRAME || y < contentTop)
+        return -1;
+    const INT row = (y - contentTop) / ROW_HEIGHT;
+    return row >= 0 && row < static_cast<INT>(rowCount) ? row : -1;
+}
+} // namespace switcher

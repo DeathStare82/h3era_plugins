@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{3bb04884-c58a-465e-b8c7-46a363b91ec2}</ProjectGuid>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemGroup>
+    <ClInclude Include="MvActions.h" />
+    <ClInclude Include="pch.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\headers\Era\era.cpp" />
+    <ClCompile Include="ActionMenu.cpp" />
+    <ClCompile Include="ActionSwitcher.cpp" />
+    <ClCompile Include="aoe_attack.cpp" />
+    <ClCompile Include="AreaShotTypes.cpp" />
+    <ClCompile Include="Breath.cpp" />
+    <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="Sources.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Lang\mv_stack_actions.json" />
+    <None Include="Data\*.def" />
+    <None Include="Data\*.pcx" />
+    <None Include="mv_stack_actions_examples.erm" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

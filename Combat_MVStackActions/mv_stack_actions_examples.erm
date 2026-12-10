@@ -1,0 +1,26 @@
+ZVSE2
+
+; Combat_MVStackActions - optional ERM control of the rows in the action list.
+; Not needed for the plugin to work. Copy what you need into your own script.
+
+; Register on each new/loaded map.
+!?FU(OnStartOrLoad);
+!!SN:F^Combat_MVStackActions:SetOnBattleStackActionDetermination^/(OnBattleStackActionDetermination);
+
+; x1: stack ID 0..41; x2: current owner hero ID, or -1.
+; x3..x10: flags, 0 = disallow, 1 = allow when physically available.
+; Inputs already contain native availability. Leave unchanged to keep it.
+; A disallowed row stays in the list, greyed out.
+!?FU(OnBattleStackActionDetermination);
+!#VA(stackId:x) (heroId:x) (melee:x) (shoot:x) (areaShot:x) (castEnemy:x) (castAlly:x) (castHex:x) (attackReturn:x) (breath:x);
+
+; Optional examples. Enable a receiver by changing its first character to !.
+; Disable ordinary shots while keeping area targeting independent:
+*!VR(shoot):S0;
+; Keep ally spells, but disable enemy spells and corpse/hex spells:
+*!VR(castEnemy):S0;
+*!VR(castHex):S0;
+; Disable the choice between returning and staying after a melee attack:
+*!VR(attackReturn):S0;
+; Disable the in-place breath attack:
+*!VR(breath):S0;

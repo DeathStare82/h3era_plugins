@@ -989,7 +989,7 @@ void InstallKind(PatcherInstance *patcher, Kind kind, char *text, size_t size)
     UINT drawCall = 0;
     if (kind == KIND_ARCHERS)
     {
-        // Known call sites; another plugin (Combat_SwitchingCreatureAction) hooks the shot call too.
+        // Known call sites; another plugin (Combat_MVStackActions) hooks the shot call too.
         if (ByteAt(ARCHER_DRAW_CALL) == 0xE8 && ByteAt(ARCHER_SHOT_CALL) == 0xE8)
             drawCall = ARCHER_DRAW_CALL;
     }

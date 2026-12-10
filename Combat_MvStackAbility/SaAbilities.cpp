@@ -27,7 +27,7 @@ constexpr INT32 UNLIMITED_CHARGES = 999999;
 // Faerie Dragon's or the Archangel's entry of each table, or to "nothing" when the ability was taken away.
 // Three of the tables (and the turn start and the AI's area shooters below) are hooked right after the instruction
 // that loads the creature type, not on it: other creature mods put their own jump exactly there (typhonz.era: the
-// three tables and the AI's area shooters; Combat_SwitchingCreatureAction: the turn start). A hook on the same
+// three tables and the AI's area shooters; Combat_MVStackActions: the turn start). A hook on the same
 // address is shared with theirs (patcher_x86 keeps their jump and runs it after the plugin's hook when the plugin
 // leaves the stack to the game); a hook 3 bytes earlier would cut through their jump and crash the game.
 // Faerie Dragons get a random offensive spell each turn (0x447230 from the table at 0x63B850, called at 0x46511E)
@@ -1000,7 +1000,7 @@ INT32 __stdcall HookWallPenalty(HiHook *h, H3CombatManager *combat, H3CombatCrea
     return original() ? 1 : 0;
 }
 
-// The three kinds as Combat_SwitchingCreatureAction has them (it uses the same places of the game).
+// The three kinds as Combat_MVStackActions has them (it uses the same places of the game).
 int __stdcall HookShotKind(LoHook *, HookContext *c)
 {
     MSA_FIRST_CALL("HookShotKind");
@@ -1732,7 +1732,7 @@ void InstallAbilityHooks(PatcherInstance *pi)
         hookBits |= HOOK_NO_WALL_PENALTY;
     LogGroup("no_wall_penalty", HOOK_NO_WALL_PENALTY);
     // The shot kind: on the type load, or right after it when another mod's jump is there and the load is untouched
-    // (typhonz.era alone has its jump at 0x43F72C; Combat_SwitchingCreatureAction hooks the load itself and keeps
+    // (typhonz.era alone has its jump at 0x43F72C; Combat_MVStackActions hooks the load itself and keeps
     // typhonz.era's jump in its bridge). HookShotKind works at either place.
     const UINT shotKindAt = CodeMatches(SHOT_KIND, "8B 46 34") && CodeMatches(SHOT_KIND + 3, "E9") ? SHOT_KIND + 3 : SHOT_KIND;
     if (HookSwitch("area_shot") &&
@@ -1771,3 +1771,33 @@ void InstallAbilityHooks(PatcherInstance *pi)
     LogGroup("spell_reduce", HOOK_SPELL_REDUCE);
 }
 } // namespace msa
+
+// ------------------------------------------------------------------------------------------------
+// For other plugins (Combat_MVStackActions: which action rows a stack's list shows).
+// MSA_QueryStack(stack id 0..41, what):
+//   what 0: this plugin's version
+//   what 1: creature spell kind now: 0 the game decides, 1 casts like Faerie Dragons, 2 resurrects like Archangels,
+//           -1 its own ability was taken away
+//   what 2: area shot set here: -1 not set (the game / other plugins decide), 0 one target, 1 fire, 2 death cloud,
+//           3 physical
+// -2: not in a battle, no such stack, or an unknown "what".
+// ------------------------------------------------------------------------------------------------
+#pragma comment(linker, "/EXPORT:MSA_QueryStack=_MSA_QueryStack@8")
+extern "C" __declspec(dllexport) INT32 __stdcall MSA_QueryStack(INT32 stackId, INT32 what)
+{
+    if (what == 0)
+        return msa::PLUGIN_VERSION;
+    H3CombatManager *combat = msa::Combat();
+    H3CombatCreature *stack = combat ? msa::StackById(combat, stackId) : nullptr;
+    if (!stack)
+        return -2;
+    switch (what)
+    {
+    case 1:
+        return msa::KindOf(stack);
+    case 2:
+        return msa::TraitSetting(msa::TRAIT_AREA_SHOT, stack);
+    default:
+        return -2;
+    }
+}
