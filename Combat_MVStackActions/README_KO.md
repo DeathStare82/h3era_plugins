@@ -27,7 +27,7 @@ mv_stack_actions_examples.erm  ERM으로 목록의 줄을 막는 예제 (쓰지 
 - `EraPlugins\Combat_SwitchingCreatureAction.era`
 - `Lang\combat_switching_actions.json`
 
-`Combat_MvStackAbility`도 함께 새로 받으세요 (버전 5). 이 플러그인이 그쪽의 부활·범위 사격 설정을 읽습니다. 그 플러그인이 없거나 옛 버전이면 게임과 타이푼 에디터의 원래 능력만 봅니다.
+`Combat_MvStackAbility`도 함께 새로 받으세요 (버전 6 이상). 이 플러그인이 그쪽의 부활·범위 사격 설정을 읽습니다. 그 플러그인이 없거나 옛 버전이면 게임과 타이푼 에디터의 원래 능력만 봅니다.
 
 ### 하단 바의 기존 버튼(q 파일)
 

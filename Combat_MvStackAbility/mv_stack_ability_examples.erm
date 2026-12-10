@@ -10,7 +10,7 @@ ZVSE2
 ; in the game), -1 = follow the unit again. Unit value -1 = as the game.
 
 ; Example 0 (on): in every battle, show whether all parts of the plugin are connected.
-;   Expected: version 5, hooks 32767 (= all). MvStackAbility.log (next to the game's exe) lists every place the
+;   Expected: version 6, hooks 32767 (= all). MvStackAbility.log (next to the game's exe) lists every place the
 ;   plugin hooks, what it found there and which parts are on.
 !?BA0;
 !!FU(MSA_Debug):P?y1/?y2/?y3;
