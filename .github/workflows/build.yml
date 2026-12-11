@@ -105,7 +105,7 @@ jobs:
           mkdir "%GITHUB_WORKSPACE%\package\mv_stack_actions\Lang"
           for %%f in ("%GITHUB_WORKSPACE%\out\mv_stack_actions\*.era" "%GITHUB_WORKSPACE%\out\mv_stack_actions\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_stack_actions\EraPlugins\"
           copy /y "Combat_MVStackActions\Data\icmaltq.def" "%GITHUB_WORKSPACE%\package\mv_stack_actions\Data\"
-          copy /y "Combat_MVStackActions\Data\MvActLst.pcx" "%GITHUB_WORKSPACE%\package\mv_stack_actions\Data\"
+          copy /y "Combat_MVStackActions\Data\MvActLst.bmp" "%GITHUB_WORKSPACE%\package\mv_stack_actions\Data\"
           copy /y "Combat_MVStackActions\Lang\mv_stack_actions.json" "%GITHUB_WORKSPACE%\package\mv_stack_actions\Lang\"
           copy /y "Combat_MVStackActions\README_KO.md" "%GITHUB_WORKSPACE%\package\mv_stack_actions\"
           copy /y "Combat_MVStackActions\mv_stack_actions_examples.erm" "%GITHUB_WORKSPACE%\package\mv_stack_actions\"
