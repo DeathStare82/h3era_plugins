@@ -25,8 +25,6 @@ namespace
 constexpr INT COLUMNS = 17;
 constexpr INT HEXES = 187;
 constexpr UINT FLAG_NO_RETALIATION = 0x10000;
-constexpr INT CURSOR_BREATH = 20; // the creature spell cursor the mod's ERM used for this attack
-constexpr INT CURSOR_NONE = 0;
 
 struct Axial
 {
@@ -422,11 +420,6 @@ void ShowHint(H3CombatManager *manager, H3CombatCreature *attacker, INT hex)
     strncpy(shown, text.c_str(), sizeof(shown) - 1);
     shown[sizeof(shown) - 1] = '\0';
     THISCALL_4(void, 0x4729D0, manager->dlg, shown, 0, 1);
-}
-
-INT CursorFor(H3CombatManager *manager, H3CombatCreature *attacker, INT hex)
-{
-    return PlanFor(manager, attacker, hex).kind != PlanKind::NONE ? CURSOR_BREATH : CURSOR_NONE;
 }
 
 bool IssueAction(H3CombatManager *manager, H3CombatCreature *attacker, INT hex)

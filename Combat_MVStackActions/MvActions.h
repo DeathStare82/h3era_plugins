@@ -56,6 +56,15 @@ INT ErmFunctionId(LPCSTR name);                         // 0 = no ERM script def
 void SetErmInt(LPCSTR name, INT value);                 // SN:W^name^ / i^name^
 } // namespace source
 
+// Frames of the battle cursors (CRCOMBAT.def, cursor type 2) this plugin uses. The Multiverse mod's CRCOMBAT.def has
+// them; a frame the loaded DEF does not have is never set (the game's own cursor stays).
+constexpr INT CURSOR_FORBIDDEN = 0;
+constexpr INT CURSOR_BREATH = 20;    // in-place breath target
+constexpr INT CURSOR_REPAIR = 21;    // a wrench: raising a broken war machine
+constexpr INT CURSOR_AREA_SHOT = 24; // area shot aim (as in HotA)
+bool CombatCursorHas(INT frame);
+void SetCombatCursor(INT frame); // only when CRCOMBAT.def has the frame
+
 // Text from Lang\mv_stack_actions.json (key without the "mv_stack_actions." prefix), else the English fallback.
 LPCSTR Text(LPCSTR key, LPCSTR fallback);
 // ERT-style text with %Y<n> / %Z<n> / %z<n> / %X<n> tokens, as the mod's .ert files have it.
@@ -92,7 +101,6 @@ bool DistantAllowed();                          // strikes two hexes away (not i
 Plan PlanFor(H3CombatManager *manager, H3CombatCreature *attacker, INT hex);
 bool AnyTarget(H3CombatManager *manager, H3CombatCreature *attacker); // any stack the mode can attack now
 void ShowHint(H3CombatManager *manager, H3CombatCreature *attacker, INT hex);
-INT CursorFor(H3CombatManager *manager, H3CombatCreature *attacker, INT hex);
 // Sets the battle action for a click on the hex. false: not a target, nothing set.
 bool IssueAction(H3CombatManager *manager, H3CombatCreature *attacker, INT hex);
 void BeforeAction(H3CombatManager *manager); // ProcessAction: the strike, temporary flags
@@ -129,7 +137,7 @@ LPCSTR ActionKey(eAction action); // json key part: "none", "melee", ...
 class ActionMenu
 {
   public:
-    static constexpr INT FRAME = 16;  // frame width of MvActLst.pcx
+    static constexpr INT FRAME = 16;  // frame width of the list picture (MvActLst)
     static constexpr INT SEGMENT = 32; // frame segment length: panel sizes are whole segments
     static constexpr INT TILE = 128;   // period of the centre texture
     static constexpr INT WIDTH = 2 * FRAME + 8 * SEGMENT;
@@ -186,6 +194,7 @@ class SwitcherDlgPanel
     INT pendingButton = -1;
     INT pickerRequest = 0; // set while the area picker is open: 1 = ALT (next mode), 2 = the button (open the list)
     INT hoveredRow = -1;
+    INT breathHintHex = -1; // hex the breath hint was last written for
 
   public:
     explicit SwitcherDlgPanel(H3CombatBottomPanel *combatBottomPanel);
@@ -221,6 +230,7 @@ class SwitcherDlgPanel
     BOOL ButtonContains(INT screenX, INT screenY) const;
     BOOL HandleMenuMessage(H3CombatManager *manager, H3Msg *msg);
     BOOL HandleBreathMessage(H3CombatManager *manager, H3Msg *msg);
+    void AfterMouseOver(H3CombatManager *manager);
 
     static INT __fastcall SwitchPanelButtonProcedure(H3Msg *msg);
     static void __stdcall H3CombatDlg_DrawBattlefield(HiHook *h, H3CombatDlg *dlg, BOOL redraw);

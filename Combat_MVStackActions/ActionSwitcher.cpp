@@ -555,6 +555,7 @@ void SwitcherDlgPanel::SelectAction(eAction action, H3CombatManager *manager)
     if (changed)
         aoe::ResetTargeting(manager);
     selectedAction = action;
+    breathHintHex = -1;
     PublishStrikeReturn();
     // Recalculate the native cursor at the next mouse message, even on the same hex.
     manager->mouseCoord = -1;
@@ -757,8 +758,43 @@ BOOL SwitcherDlgPanel::HandleBreathMessage(H3CombatManager *manager, H3Msg *msg)
         breath::IssueAction(manager, manager->activeStack, hex);
         return TRUE;
     }
-    // The breath cursor is the creature spell cursor: the game must never turn a click with it into a spell.
-    return manager->moveType == 20;
+    return FALSE;
+}
+
+void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
+{
+    H3CombatCreature *stack = manager->activeStack;
+    if (!stack || !manager->dlg)
+        return;
+    INT x = 0, y = 0;
+    H3POINT::GetCursorPosition(x, y);
+    const INT hex = manager->SquareAtCoordinates(x - manager->dlg->GetX(), y - manager->dlg->GetY());
+    const bool onField = hex >= 0 && hex < 187 && hex % 17 != 0 && hex % 17 != 16;
+    if (selectedAction == eAction::BREATH)
+    {
+        if (!onField)
+        {
+            breathHintHex = -1;
+            return;
+        }
+        // As the mod's ERM did: its breath cursor (CRCOMBAT.def frame 20) on a target, X elsewhere.
+        const bool target = breath::PlanFor(manager, stack, hex).kind != breath::PlanKind::NONE;
+        if (hex != breathHintHex)
+        {
+            breathHintHex = hex;
+            breath::ShowHint(manager, stack, hex);
+        }
+        SetCombatCursor(target ? CURSOR_BREATH : CURSOR_FORBIDDEN);
+        return;
+    }
+    // Raising a broken war machine (Combat_MvStackAbility's resurrection of war machines): a wrench instead of the
+    // resurrection cursor. 0x5A3FD0 gives the body the resurrection would raise there (MSA's choice when it is on).
+    if (onField && manager->moveType == 20 && source::CanResurrect(stack) && CombatCursorHas(CURSOR_REPAIR))
+    {
+        H3CombatCreature *body = THISCALL_4(H3CombatCreature *, 0x5A3FD0, manager, stack->side, hex, 1);
+        if (body && IsWarMachine(body))
+            SetCombatCursor(CURSOR_REPAIR);
+    }
 }
 
 void SwitcherDlgPanel::Refresh()
@@ -935,7 +971,11 @@ INT __stdcall SwitcherDlgPanel::H3CombatDlg_Procedure(HiHook *h, H3CombatManager
         return TRUE;
     }
     panel.Refresh();
-    return THISCALL_2(INT, h->GetDefaultFunc(), manager, msg);
+    const INT result = THISCALL_2(INT, h->GetDefaultFunc(), manager, msg);
+    // The game has set its cursor and hint for the hex under the mouse; some modes replace them.
+    if (special && msg->IsMouseOver() && instance == &panel && panel.CanInteract(manager))
+        panel.AfterMouseOver(manager);
+    return result;
 }
 
 INT __stdcall SwitcherDlgPanel::H3CombatManager_ProcessAction(HiHook *h, H3CombatManager *manager, H3Msg *msg,
@@ -1145,8 +1185,8 @@ INT __stdcall ActionSwitcher::Y_GetCursorAction(HiHook *h, H3CombatManager *mana
 {
     const int cursor = THISCALL_2(INT, h->GetDefaultFunc(), manager, hex);
     const eAction action = instance ? instance->GetActiveAction(manager->activeStack) : eAction::NONE;
-    if (action == eAction::BREATH && !actionDepth)
-        return breath::CursorFor(manager, manager->activeStack, hex);
+    // Breath mode keeps the game's cursor type (the stack stands still, so it is an attack next to it or nothing):
+    // the picture and the hint are set after the game's mouse handling (AfterMouseOver), clicks never reach it.
     const StackActionOptions *options = instance ? instance->GetActiveOptions(manager->activeStack) : nullptr;
     if (options && cursor == 7 && !options->melee)
         return 0;
@@ -1179,14 +1219,10 @@ INT __stdcall ActionSwitcher::Y_GetStackSpeed(HiHook *h, H3CombatCreature *stack
 void __stdcall ActionSwitcher::Y_MouseHint(HiHook *h, H3CombatManager *manager, INT cursor)
 {
     // 0x4923C0 (combat, cursor type) builds the status-bar text for the hex under the mouse (manager->mouseCoord).
-    // The breath mode has its own text for every hex. The game's builder is skipped there: its text for the
-    // creature spell cursor would look up a spell the stack does not have.
+    // The game calls it only when the cursor type changes; the breath mode needs its text on every hex.
     if (!actionDepth && instance && instance->state && instance->switcherDlgPanel && manager &&
         instance->switcherDlgPanel->IsBreathModeFor(manager->activeStack))
-    {
-        breath::ShowHint(manager, manager->activeStack, manager->mouseCoord);
-        return;
-    }
+        return; // AfterMouseOver writes the breath hint for every hex
     THISCALL_2(void, h->GetDefaultFunc(), manager, cursor);
 }
 

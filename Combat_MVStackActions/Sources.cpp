@@ -15,6 +15,29 @@ LPCSTR Text(LPCSTR key, LPCSTR fallback)
     return found && text && text[0] ? text : fallback;
 }
 
+bool CombatCursorHas(INT frame)
+{
+    // CRCOMBAT.def does not change while the game runs: count its frames once.
+    static INT frames = -1;
+    if (frames < 0)
+    {
+        frames = 0;
+        if (H3LoadedDef *def = H3LoadedDef::Load("CRCOMBAT.def"))
+        {
+            if (def->groupsCount && def->groups[0])
+                frames = def->groups[0]->count;
+            def->Dereference();
+        }
+    }
+    return frame >= 0 && frame < frames;
+}
+
+void SetCombatCursor(INT frame)
+{
+    if (CombatCursorHas(frame))
+        P_MouseManager->SetCursor(frame, 2);
+}
+
 void ErtValues::Set(LPCSTR token, INT value)
 {
     char buffer[24];

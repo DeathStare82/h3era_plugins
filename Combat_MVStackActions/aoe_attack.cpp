@@ -527,34 +527,16 @@ int AreaShotDlg_SelectHex(int hex_ix, bool updateHint)
 
             //}
 
-            // Если нет стека.
-            // else if (!tar_stack || sub_10100290(tar_stack))
-            if (!tar_stack)
-            {
-                P_MouseManager->SetCursor(20, 2);
-                //// Магог.
-                // if (AreaShotDlg_Attacker->type == eCreature::MAGOG)
-                //{
-                //     P_MouseManager->SetCursor(20, 2);
-                // }
-                //// Лич.
-                // else
-                //{
-                //     P_MouseManager->SetCursor(21, 2);
-                // }
-            }
-            // Есть стек и кривая стрела.
-            else if (THISCALL_4(bool, 0x4670F0, P_CombatManager->Get(), AreaShotDlg_Attacker,
-                                AreaShotDlg_Attacker->position, hex_ix) ||
-                     THISCALL_3(bool, 0x4671E0, P_CombatManager->Get(), AreaShotDlg_Attacker, tar_stack))
-            {
+            // The area-shot aim cursor (CRCOMBAT.def frame 24, as in HotA) on every hex the shot can go to.
+            // Without that frame: the shooting cursors (broken arrow for half damage).
+            if (CombatCursorHas(CURSOR_AREA_SHOT))
+                P_MouseManager->SetCursor(CURSOR_AREA_SHOT, 2);
+            else if (tar_stack && (THISCALL_4(bool, 0x4670F0, P_CombatManager->Get(), AreaShotDlg_Attacker,
+                                              AreaShotDlg_Attacker->position, hex_ix) ||
+                                   THISCALL_3(bool, 0x4671E0, P_CombatManager->Get(), AreaShotDlg_Attacker, tar_stack)))
                 P_MouseManager->SetCursor(15, 2);
-            }
-            // Прямая стрела.
             else
-            {
                 P_MouseManager->SetCursor(3, 2);
-            }
 
             // Нет целевого стека (или джагернаут).
             if (!tar_stack) // || (shooterType == 182 || shooterType == 183) && *(_BYTE

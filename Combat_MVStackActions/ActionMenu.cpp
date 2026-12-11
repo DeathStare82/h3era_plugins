@@ -1,5 +1,6 @@
 // The list of action modes: one picture drawn into a pcx16 item above the action button.
-// Background: Data\MvActLst.pcx, a 160x160 sheet drawn for this plugin in the manner of the Heroes II panels
+// Background: Data\MvActLst.bmp (8-bit, 256 colours), a 160x160 sheet drawn for this plugin in the manner of the
+// Heroes II panels. Put into the mod's .pac, the game reads it as MvActLst.pcx.
 // (leather field, segmented wooden frame, gold studs). It is cut into corners, frame segments and the centre
 // texture, and the panel size is a whole number of segments, so no segment is ever cut.
 #include "pch.h"
@@ -8,7 +9,7 @@ namespace switcher
 {
 namespace
 {
-constexpr LPCSTR kPanelArt = "MvActLst.pcx";
+constexpr LPCSTR kPanelArt = "MvActLst.pcx"; // MvActLst.bmp, once packed into a .pac
 constexpr INT kPad = 4;
 constexpr INT kIconWidth = 46;
 constexpr INT kIconHeight = 36;

@@ -32,7 +32,7 @@
   <ItemGroup>
     <None Include="Lang\mv_stack_actions.json" />
     <None Include="Data\*.def" />
-    <None Include="Data\*.pcx" />
+    <None Include="Data\*.bmp" />
     <None Include="mv_stack_actions_examples.erm" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
