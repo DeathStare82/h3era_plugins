@@ -133,35 +133,6 @@ struct Estimate
     bool single = false; // Bless / Curse: one value
 };
 
-bool CallErm(INT functionId, const INT *args, INT count, INT *results)
-{
-    if (functionId <= 0 || !Era::FireErmEvent || !Era::GetArgXVars || !Era::GetRetXVars)
-        return false;
-    Era::TXVars *argVars = Era::GetArgXVars();
-    Era::TXVars *retVars = Era::GetRetXVars();
-    if (!argVars || !retVars)
-        return false;
-    INT *arguments = *argVars;
-    INT *returned = *retVars;
-    INT savedArguments[16], savedReturned[16];
-    memcpy(savedArguments, arguments, sizeof(savedArguments));
-    memcpy(savedReturned, returned, sizeof(savedReturned));
-    memset(arguments, 0, sizeof(savedArguments));
-    for (INT i = 0; i < count && i < 16; ++i)
-        arguments[i] = args[i];
-    memcpy(returned, arguments, sizeof(savedReturned));
-    // ERM commands may use the game's text buffer.
-    char text[512];
-    strncpy(text, h3_TextBuffer, sizeof(text) - 1);
-    text[sizeof(text) - 1] = '\0';
-    Era::FireErmEvent(functionId);
-    memcpy(results, returned, 16 * sizeof(INT));
-    memcpy(arguments, savedArguments, sizeof(savedArguments));
-    memcpy(returned, savedReturned, sizeof(savedReturned));
-    strcpy(h3_TextBuffer, text);
-    return true;
-}
-
 Estimate EstimateDamage(H3CombatCreature *attacker, H3CombatCreature *target)
 {
     Estimate e;
@@ -170,11 +141,11 @@ Estimate EstimateDamage(H3CombatCreature *attacker, H3CombatCreature *target)
     INT args[3] = {attacker->Index(), target->Index(), 0};
     INT results[16] = {};
     // Without such a function x4/x5 stay 0 and the game's estimate is used.
-    if (CallErm(238, args, 3, results) && results[4] > 0)
+    if (source::CallErm(238, args, 3, results) && results[4] > 0)
     {
         e.low = (std::max)(0, (std::min)(results[3], results[4]));
         e.high = results[4];
-        if (blessed && CallErm(239, args, 3, results) && results[3] > 0)
+        if (blessed && source::CallErm(239, args, 3, results) && results[3] > 0)
         {
             e.low = e.high = results[3];
             e.single = true;

@@ -19,6 +19,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
         static LPCSTR moduleName = "EraPlugin.Combat.MVStackActions.daemon_n";
         _PI = globalPatcher->CreateInstance(moduleName);
         Era::ConnectEra(hModule, moduleName);
+        // ERM functions !!FU(MVA_...) - before any script runs.
+        switcher::custom::Register();
 
         // Initialize after the game has loaded its text and combat resources.
         _PI->WriteLoHook(0x4EEAC0, LoHook_InitTxtFiles);

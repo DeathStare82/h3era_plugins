@@ -27,6 +27,7 @@
     <ClCompile Include="AreaShotTypes.cpp" />
     <ClCompile Include="Breath.cpp" />
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="ErmApi.cpp" />
     <ClCompile Include="Sources.cpp" />
   </ItemGroup>
   <ItemGroup>

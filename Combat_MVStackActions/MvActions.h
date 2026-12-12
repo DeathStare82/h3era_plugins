@@ -1,12 +1,16 @@
 #pragma once
 // Combat_MVStackActions: the action button of the battle's bottom bar and the list of action modes it opens.
-//  - The button shows the stack's CURRENT action mode; clicking it opens the list, ALT moves to the next usable mode.
-//  - Every special unit's list starts with "default action" (the game decides, the circular arrows icon).
-//  - Modes: melee, shoot, area shot (aoe_attack.cpp), creature spell / resurrection, move over a corpse,
-//    attack and return / stay, and the in-place breath attack (Breath.cpp).
-//  - A mode lasts one turn: every new turn of a stack starts from the default action.
+//  - The button shows the stack's CURRENT action mode. A turn starts from the stack's base action: shoot for a
+//    shooter with shots, return for strike-and-return units, move for units that cannot attack, melee otherwise.
+//  - Clicking the button opens the list (no "default action" row any more); ALT moves to the next usable mode
+//    in list order without opening it. A stack with a single mode gets a fixed, greyed button.
+//  - Modes: melee, shoot, area shot (aoe_attack.cpp, a normal mode now: no target picker), creature spell /
+//    resurrection, move, attack and return / stay, in-place breath (Breath.cpp), Magical's magic arrow and rows
+//    that ERM scripts add (ErmApi.cpp).
+//  - A mode lasts one turn: every new turn of a stack starts from its base action.
 
 #include "pch.h"
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -20,12 +24,17 @@ bool CanDealAreaDamage(const H3CombatCreature *target, AreaShotType type);
 void InstallTypes(PatcherInstance *patcher);
 bool HasAbility(const H3CombatCreature *stack); // the unit can fire area shots at all (shots left or not)
 bool IsAvailable(const H3CombatCreature *stack); // ... and can shoot now
-void OpenForActiveStack();
+// The area shot mode: the battlefield shows the hit area under the mouse, a click shoots there.
+void Hover(H3CombatManager *manager, INT hex); // mouse on a battlefield hex
+void Leave(H3CombatManager *manager);           // mouse left the battlefield: highlights off
+bool Fire(H3CombatManager *manager, INT hex);   // sets the shot; false = not a target there
 void ResetTargeting(H3CombatManager *manager);
 void Install(PatcherInstance *patcher);
 void SetEnabled(bool enabled);
 } // namespace aoe
 
+// Action numbers, as ERM sees them (MVA_GetStackAction etc.). Built-in icons of icmaltq.def have the same numbers
+// (icon n = frames n*3 normal, n*3+1 pressed, n*3+2 disabled).
 enum class eAction : INT
 {
     NONE = 0,
@@ -37,8 +46,12 @@ enum class eAction : INT
     NO_RETURN,
     AREA_SHOT,
     BREATH,
+    MAGIC_ARROW, // Magical (the mod's spell 32, marked on stacks by spell 37)
+    CUSTOM,      // a row added by ERM (MVA_AddUnitAction / MVA_AddStackAction); its id tells which
     COUNT
 };
+
+constexpr INT ICON_CUSTOM_DEFAULT = static_cast<INT>(eAction::CUSTOM);
 
 // Other plugins and ERM scripts that the action rows depend on. Every one of them is optional: what is missing
 // only turns its part off.
@@ -51,22 +64,31 @@ INT StackKind(const H3CombatCreature *stack);
 INT AreaShotSetting(const H3CombatCreature *stack);
 bool HasStrikeAndReturn(const H3CombatCreature *stack); // the game's / Typhon's harpy ability or the mod's ERM list
 bool CanResurrect(const H3CombatCreature *stack);       // resurrection is this unit's creature spell
-bool HasCreatureSpell(const H3CombatCreature *stack);   // any creature spell (resurrection included)
+// Where a creature spell row can come from without trying the battlefield: 1 yes (MSA, Faerie Dragon, Santa
+// Gremlin, Archangel, or Lang json cast_units "1"), 0 no (MSA took it away, cast_units "0"),
+// -1 ask the game (a spell given with the Typhon editor answers through the game's own "can cast here" check).
+INT CastSource(const H3CombatCreature *stack);
 INT ErmFunctionId(LPCSTR name);                         // 0 = no ERM script defines !?FU(name)
 void SetErmInt(LPCSTR name, INT value);                 // SN:W^name^ / i^name^
+// Calls !?FU(id) with x1..x(count) = args; results = x1..x16 after it. false: no such function or no ERA.
+bool CallErm(INT functionId, const INT *args, INT count, INT *results);
+// ERM string argument of a plugin function: ^text^, z1..z1000, z-1..z-10 or an ERA temporary string. "" if none.
+std::string ErmString(INT index);
 } // namespace source
 
 // Frames of the battle cursors (CRCOMBAT.def, cursor type 2) this plugin uses. The Multiverse mod's CRCOMBAT.def has
 // them; a frame the loaded DEF does not have is never set (the game's own cursor stays).
 constexpr INT CURSOR_FORBIDDEN = 0;
-constexpr INT CURSOR_BREATH = 20;    // in-place breath target
-constexpr INT CURSOR_REPAIR = 21;    // a wrench: raising a broken war machine
-constexpr INT CURSOR_AREA_SHOT = 24; // area shot aim (as in HotA)
+constexpr INT CURSOR_SHOOT = 3;
+constexpr INT CURSOR_SHOOT_HALF = 15; // broken arrow: half damage (range or walls)
+constexpr INT CURSOR_BREATH = 20;     // in-place breath target
+constexpr INT CURSOR_REPAIR = 21;     // a wrench: raising a broken war machine
 bool CombatCursorHas(INT frame);
 void SetCombatCursor(INT frame); // only when CRCOMBAT.def has the frame
 
 // Text from Lang\mv_stack_actions.json (key without the "mv_stack_actions." prefix), else the English fallback.
 LPCSTR Text(LPCSTR key, LPCSTR fallback);
+INT JsonInt(LPCSTR key, INT fallback); // the same, as a number ("37" -> 37)
 // ERT-style text with %Y<n> / %Z<n> / %z<n> / %X<n> tokens, as the mod's .ert files have it.
 struct ErtValues
 {
@@ -75,6 +97,58 @@ struct ErtValues
     void Set(LPCSTR token, LPCSTR value);
 };
 std::string FormatErt(LPCSTR text, const ErtValues &values);
+
+// Why the mode changed: x4 of !?FU(MVA_OnActionChanged).
+namespace changecause
+{
+constexpr INT TURN_START = 0; // a new turn starts from the default action
+constexpr INT PLAYER = 1;     // the player: the list, a number key, ALT, G, F, ESC
+constexpr INT ERM = 2;        // an ERM script: MVA_SelectStackAction / MVA_ResetStackAction
+constexpr INT AUTO = 3;       // the plugin: the chosen mode cannot be used any more (after a hero spell...)
+} // namespace changecause
+
+// Behaviour of a mode on the battlefield (magic arrow and ERM rows). The same numbers as the ERM functions take.
+namespace modeflag
+{
+constexpr INT STAND_STILL = 1; // no movement range: the stack does not walk
+constexpr INT NO_MELEE = 2;    // no sword cursor (no melee attack)
+constexpr INT NO_SHOOT = 4;    // no arrow cursor (no ordinary shot)
+constexpr INT NO_SPELL = 8;    // no creature spell
+constexpr INT KEEP_HINT = 16;  // the mode's hint stays on the status bar while the mouse is on the battlefield
+constexpr INT AIM_ENEMY = 32;  // arrow cursor on enemy stacks, X elsewhere
+constexpr INT ALL = 63;
+} // namespace modeflag
+
+// Rows and settings that ERM scripts give (ErmApi.cpp).
+namespace custom
+{
+struct RowDef
+{
+    INT id = 0;
+    INT icon = ICON_CUSTOM_DEFAULT;
+    INT flags = 0;
+    std::string name, sub, hint, rmc;
+};
+std::vector<RowDef> RowsFor(const H3CombatCreature *stack); // its unit's rows, then the stack's own
+bool RowFor(const H3CombatCreature *stack, INT id, RowDef &row);
+bool RowEnabled(const H3CombatCreature *stack, INT id, std::string &reason);
+bool NoAttack(const H3CombatCreature *stack); // MVA_SetUnitNoAttack / MVA_SetStackNoAttack
+void Register();                              // the ERM functions and the battle / game resets
+} // namespace custom
+
+// Magical: the magic arrow row (Lang json "magical").
+namespace magical
+{
+struct State
+{
+    bool present = false; // the stack is under Magical (its marker spell has a duration)
+    INT duration = 0;     // turns left
+    INT level = 0;        // spell level the cost is taken for
+    INT cost = 0;         // turns one magic arrow uses
+};
+State For(const H3CombatCreature *stack);
+INT Flags(); // battlefield behaviour of the mode (modeflag bits)
+} // namespace magical
 
 namespace breath
 {
@@ -110,6 +184,8 @@ void Reset();
 
 class ActionSwitcher;
 
+// What the stack can do. Rows are built from the "physical" flags (the game's rules), greyed out by the ERM
+// determination callback (SetOnBattleStackActionDetermination).
 struct StackActionOptions
 {
     BOOL melee = FALSE;
@@ -127,11 +203,17 @@ struct ActionRow
 {
     eAction action = eAction::NONE;
     BOOL enabled = TRUE;
-    LPCSTR reason = nullptr; // why it is greyed out
+    std::string reason; // why it is greyed out
+    INT customId = 0;   // eAction::CUSTOM: the id ERM gave it
+    INT icon = -1;      // icon of icmaltq.def, -1 = the action's own
+    INT flags = 0;      // eAction::CUSTOM: modeflag bits
+    std::string name, sub, hint, rmc; // eAction::CUSTOM: texts from ERM
+    INT Icon() const { return icon >= 0 ? icon : static_cast<INT>(action); }
+    bool Is(eAction a, INT id) const { return action == a && (a != eAction::CUSTOM || customId == id); }
 };
 
-LPCSTR RowName(eAction action, const H3CombatCreature *stack);
-LPCSTR RowSub(eAction action, const H3CombatCreature *stack);
+LPCSTR RowName(const ActionRow &row, const H3CombatCreature *stack);
+LPCSTR RowSub(const ActionRow &row, const H3CombatCreature *stack);
 LPCSTR ActionKey(eAction action); // json key part: "none", "melee", ...
 
 class ActionMenu
@@ -150,8 +232,8 @@ class ActionMenu
     INT contentTop = 0; // first row, in panel coordinates
 
     ~ActionMenu();
-    void Render(const std::vector<ActionRow> &rows, eAction current, LPCSTR title, H3LoadedDef *icons, INT hovered,
-                const H3CombatCreature *stack);
+    void Render(const std::vector<ActionRow> &rows, const ActionRow *current, LPCSTR title, H3LoadedDef *icons,
+                INT hovered, const H3CombatCreature *stack);
     INT RowAt(INT x, INT y) const; // panel coordinates -> row index, -1 = none
     static INT HeightFor(size_t rows);
 
@@ -163,6 +245,9 @@ class ActionMenu
     size_t rowCount = 0;
     void DrawBackground(H3LoadedPcx16 *canvas, INT width, INT height);
 };
+
+// Frame index of an icon in the button DEF, falling back to the generic icons when the DEF has no such frames.
+INT IconFrame(H3LoadedDef *def, INT icon, INT state);
 
 class SwitcherDlgPanel
 {
@@ -179,11 +264,13 @@ class SwitcherDlgPanel
     H3DlgCustomButton *actionSwitchButton = nullptr;
     ActionMenu menu;
     std::vector<ActionRow> rows;
-    StackActionOptions actionOptions;
+    StackActionOptions actionOptions; // what the stack can do now (after ERM)
+    StackActionOptions scriptBlocked; // what the ERM determination callback took away from what the game allows
     H3CombatCreature *currentStack = nullptr;
     INT currentTurn = -1;
     eAction selectedAction = eAction::NONE;
-    eAction actionBeforeAreaShot = eAction::NONE;
+    INT selectedCustom = 0;
+    BOOL noAttack = FALSE; // the current stack cannot attack (MVA_SetUnitNoAttack / MVA_SetStackNoAttack)
     BOOL menuOpen = FALSE;
     BOOL checkingAvailability = FALSE;
     BOOL checkingMovement = FALSE;
@@ -192,45 +279,75 @@ class SwitcherDlgPanel
     BOOL battlefieldNeedsRedraw = FALSE;
     BOOL menuNeedsRender = TRUE;
     INT pendingButton = -1;
-    INT pickerRequest = 0; // set while the area picker is open: 1 = ALT (next mode), 2 = the button (open the list)
+    BOOL pendingFromAlt = FALSE;  // the button's callback saw ALT in its message
+    INT magicFlags = 0;           // modeflag bits of the magic arrow (Lang json magical.flags)
     INT hoveredRow = -1;
     INT breathHintHex = -1; // hex the breath hint was last written for
+    INT modeHintHex = -1;   // hex the magic arrow / ERM mode hint was last written for
+    BOOL passTurnPending = FALSE;      // MVA_OnActionClick ended the turn: the stack stands still for that action
+    BOOL actionChangedPending = FALSE; // MVA_OnActionChanged still to be called
+    INT changeCause = changecause::TURN_START; // x4 of that call
+    eAction reportedAction = eAction::NONE; // what ERM was last told this turn (x5/x6 of the next call)
+    INT reportedCustom = 0;
+    BOOL castDefault = FALSE;       // the stack's creature spell is its default action while it can be cast
+    BOOL shadingNeedsRegen = FALSE; // a stand-still mode started without SelectAction: movement range to redo
+    BOOL lastStandStill = FALSE;
+    bool castSeen[42] = {}; // stacks that have shown a creature spell this battle (Typhon casters keep the row)
 
   public:
     explicit SwitcherDlgPanel(H3CombatBottomPanel *combatBottomPanel);
     ~SwitcherDlgPanel();
 
-    BOOL HandleAreaShotSwitch(H3Msg *msg);
     eAction GetSelectedAction() const
     {
         return checkingMovement ? eAction::MOVE : checkingAvailability ? eAction::NONE : selectedAction;
     }
+    INT GetSelectedCustom() const { return selectedAction == eAction::CUSTOM ? selectedCustom : 0; }
+    INT ModeFlags() const; // modeflag bits of the selected mode
+    BOOL IsStandStillFor(const H3CombatCreature *stack) const;
     BOOL IsBreathModeFor(const H3CombatCreature *stack) const;
+    BOOL IsActiveFor(const H3CombatCreature *stack) const; // the stack is the current human stack, settled
+    // ERM: select a mode for the active stack (MVA_SelectStackAction; NONE = its default action).
+    BOOL SelectFromErm(const H3CombatCreature *stack, eAction action, INT customId);
+    // ERM: the default action of the stack whose turn it is (MVA_GetStackDefaultAction).
+    void DefaultOf(const H3CombatCreature *stack, eAction &action, INT &customId) const;
+    // ERM: the mode of the stack whose turn it is (also during its action), NONE for any other stack.
+    void ModeOf(const H3CombatCreature *stack, eAction &action, INT &customId) const;
+    void RequestRefresh() { actionsNeedRefresh = TRUE; }
 
   private:
     void Draw();
     void Refresh();
     void InitNewStackAttackType();
     BOOL CanMoveToHex(H3CombatManager *manager, H3CombatCreature *stack, INT hex);
-    BOOL HasRow(eAction action) const;
-    const ActionRow *FindRow(eAction action) const;
-    eAction NextAvailableAction(eAction from) const;
+    const ActionRow *FindRow(eAction action, INT customId = 0) const;
+    const ActionRow *SelectedRow() const { return FindRow(selectedAction, selectedCustom); }
+    const ActionRow *BaseRow() const; // the row a turn starts from
+    const ActionRow *NextAvailableRow() const;
     BOOL IsEligibleForCurrentPlayer(H3CombatManager *manager) const;
     BOOL CanInteract(H3CombatManager *manager) const;
+    BOOL Switchable() const { return rows.size() > 1; }
     void UpdateButtonStates();
     void UpdateMenuLayout();
     void OpenMenu(BOOL open);
-    void SelectAction(eAction action, H3CombatManager *manager);
-    void OpenAreaPicker(H3CombatManager *manager);
+    void SelectAction(eAction action, INT customId, H3CombatManager *manager, INT cause = changecause::PLAYER);
+    void SelectBase(H3CombatManager *manager, INT cause = changecause::PLAYER);
     void CycleByAlt(H3CombatManager *manager);
     void ShowRowHint(INT row);
     void ShowStatus(LPCSTR text);
+    void ShowFixedMessage();
     void PublishStrikeReturn() const;
+    void FireActionChanged(INT cause); // queue MVA_OnActionChanged and call it (now, or after the running one)
+    void FlushActionChanged();
+    void RegenerateShading(H3CombatManager *manager);
     BOOL MenuContains(INT screenX, INT screenY, INT &x, INT &y) const;
     BOOL ButtonContains(INT screenX, INT screenY) const;
     BOOL HandleMenuMessage(H3CombatManager *manager, H3Msg *msg);
     BOOL HandleBreathMessage(H3CombatManager *manager, H3Msg *msg);
+    BOOL HandleAreaMessage(H3CombatManager *manager, H3Msg *msg);
+    BOOL HandleErmModeMessage(H3CombatManager *manager, H3Msg *msg);
     void AfterMouseOver(H3CombatManager *manager);
+    void ShowModeHint(H3CombatManager *manager, H3CombatCreature *stack, INT hex, H3CombatCreature *target);
 
     static INT __fastcall SwitchPanelButtonProcedure(H3Msg *msg);
     static void __stdcall H3CombatDlg_DrawBattlefield(HiHook *h, H3CombatDlg *dlg, BOOL redraw);
@@ -264,10 +381,12 @@ class ActionSwitcher : public IGamePatch
     static H3CombatBottomPanel *__stdcall Y_CreateBottomPanel(HiHook *h, H3CombatBottomPanel *panel, H3CombatDlg *dlg,
                                                              INT argument);
     static void __stdcall Y_DestroyBottomPanel(HiHook *h, H3CombatBottomPanel *panel);
-    const StackActionOptions *GetActiveOptions(const H3CombatCreature *stack) const;
+    // The panel when the stack is the current human stack (settled, not while the plugin asks the game itself).
+    const SwitcherDlgPanel *ActivePanel(const H3CombatCreature *stack) const;
 
   public:
     eAction GetActiveAction(const H3CombatCreature *stack) const;
+    INT GetActiveCustom(const H3CombatCreature *stack) const;
     BOOL SetPluginState(bool state) noexcept;
     BOOL IsEnabled() const { return state; }
     static BOOL CanShootNormally(const H3CombatCreature *stack);

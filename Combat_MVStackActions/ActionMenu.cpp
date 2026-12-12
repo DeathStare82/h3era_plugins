@@ -31,44 +31,71 @@ const RowText &RowTexts(eAction action)
         {"move", "Move", "Onto a corpse without raising it"},
         {"return", "Attack and return", "Back to the starting hex"},
         {"no_return", "Attack and stay", "Stay next to the target"},
-        {"area_shot", "Area shot", "Choose a hex to hit (G)"},
+        {"area_shot", "Area shot", "Aim at a hex (G: on/off)"},
         {"breath", "Breath in place", "Enemies up to 2 hexes away (G)"},
+        {"magic_arrow", "Magic arrow", "Magical: shoot a magic arrow"},
+        {"custom", "Special ability", ""},
     };
     const INT index = static_cast<INT>(action);
     return texts[index >= 0 && index < static_cast<INT>(eAction::COUNT) ? index : 0];
 }
 } // namespace
 
-LPCSTR RowName(eAction action, const H3CombatCreature *stack)
+LPCSTR RowName(const ActionRow &row, const H3CombatCreature *stack)
 {
+    if (row.action == eAction::CUSTOM)
+        return row.name.empty() ? Text("row.custom.name", RowTexts(eAction::CUSTOM).name) : row.name.c_str();
     char key[64];
-    if (action == eAction::CAST && source::CanResurrect(stack))
+    if (row.action == eAction::CAST && source::CanResurrect(stack))
         return Text("row.resurrect.name", "Resurrect");
-    snprintf(key, sizeof(key), "row.%s.name", RowTexts(action).key);
-    return Text(key, RowTexts(action).name);
+    snprintf(key, sizeof(key), "row.%s.name", RowTexts(row.action).key);
+    return Text(key, RowTexts(row.action).name);
 }
 
-LPCSTR RowSub(eAction action, const H3CombatCreature *stack)
+LPCSTR RowSub(const ActionRow &row, const H3CombatCreature *stack)
 {
+    if (row.action == eAction::CUSTOM)
+        return row.sub.c_str();
     char key[64];
-    if (action == eAction::CAST && source::CanResurrect(stack))
+    if (row.action == eAction::CAST && source::CanResurrect(stack))
         return Text("row.resurrect.sub", "Raise a fallen ally");
-    if (action == eAction::AREA_SHOT && stack)
+    if (row.action == eAction::AREA_SHOT && stack)
     {
         switch (aoe::GetAreaShotType(stack))
         {
         case aoe::AreaShotType::FIRE:
-            return Text("row.area_shot.sub_fire", "Fireball - choose a hex (G)");
+            return Text("row.area_shot.sub_fire", "Fireball - aim at a hex (G)");
         case aoe::AreaShotType::DEATH:
-            return Text("row.area_shot.sub_death", "Death cloud - choose a hex (G)");
+            return Text("row.area_shot.sub_death", "Death cloud - aim at a hex (G)");
         case aoe::AreaShotType::PHYSICAL:
-            return Text("row.area_shot.sub_physical", "Blast - choose a hex (G)");
+            return Text("row.area_shot.sub_physical", "Blast - aim at a hex (G)");
         default:
             break;
         }
     }
-    snprintf(key, sizeof(key), "row.%s.sub", RowTexts(action).key);
-    return Text(key, RowTexts(action).sub);
+    if (row.action == eAction::MAGIC_ARROW && stack)
+    {
+        // "Magical: 5 left, uses 2" - %Y1 the cost, %Y2 what is left
+        static std::string text;
+        const magical::State m = magical::For(stack);
+        ErtValues v;
+        v.Set("Y1", m.cost);
+        v.Set("Y2", m.duration);
+        text = FormatErt(Text("row.magic_arrow.sub", "Magical: %Y2 left, uses %Y1"), v);
+        return text.c_str();
+    }
+    snprintf(key, sizeof(key), "row.%s.sub", RowTexts(row.action).key);
+    return Text(key, RowTexts(row.action).sub);
+}
+
+INT IconFrame(H3LoadedDef *def, INT icon, INT state)
+{
+    const INT frames = def && def->groupsCount && def->groups[0] ? static_cast<INT>(def->groups[0]->count) : 0;
+    // An icon the DEF does not have: the generic special-ability icon, then the creature spell's.
+    for (INT candidate : {icon, ICON_CUSTOM_DEFAULT, static_cast<INT>(eAction::CAST)})
+        if (candidate >= 0 && candidate * 3 + 2 < frames)
+            return candidate * 3 + state;
+    return -1;
 }
 
 LPCSTR ActionKey(eAction action)
@@ -146,8 +173,8 @@ void ActionMenu::DrawBackground(H3LoadedPcx16 *canvas, INT width, INT h)
     art->DrawToPcx16(sheet - FRAME, sheet - FRAME, FRAME, FRAME, canvas, width - FRAME, h - FRAME, FALSE);
 }
 
-void ActionMenu::Render(const std::vector<ActionRow> &rows, eAction current, LPCSTR title, H3LoadedDef *icons,
-                        INT hovered, const H3CombatCreature *stack)
+void ActionMenu::Render(const std::vector<ActionRow> &rows, const ActionRow *current, LPCSTR title,
+                        H3LoadedDef *icons, INT hovered, const H3CombatCreature *stack)
 {
     if (!item)
         return;
@@ -194,20 +221,20 @@ void ActionMenu::Render(const std::vector<ActionRow> &rows, eAction current, LPC
     for (size_t i = 0; i < rows.size(); ++i, y += ROW_HEIGHT)
     {
         const ActionRow &row = rows[i];
-        const bool isCurrent = row.action == current;
-        const INT frame = static_cast<INT>(row.action) * 3 + (row.enabled ? 0 : 2);
-        if (icons && icons->groupsCount && icons->groups[0] && icons->groups[0]->count > frame)
+        const bool isCurrent = current && row.Is(current->action, current->customId);
+        const INT frame = IconFrame(icons, row.Icon(), row.enabled ? 0 : 2);
+        if (frame >= 0)
             icons->DrawToPcx16(0, frame, canvas, left + 2, y + 2);
         const eTextColor nameColor = !row.enabled ? eTextColor::GRAY : isCurrent ? eTextColor::HIGHLIGHT
                                                                                     : eTextColor::REGULAR;
         const INT textX = left + 2 + kIconWidth + 8;
         const INT textW = right - textX - 52;
         if (nameFont)
-            canvas->TextDraw(nameFont, RowName(row.action, stack), textX, y + 3, textW, 17, nameColor,
+            canvas->TextDraw(nameFont, RowName(row, stack), textX, y + 3, textW, 17, nameColor,
                              eTextAlignment::MIDDLE_LEFT);
         if (smallFont)
         {
-            LPCSTR sub = row.enabled || !row.reason ? RowSub(row.action, stack) : row.reason;
+            LPCSTR sub = row.enabled || row.reason.empty() ? RowSub(row, stack) : row.reason.c_str();
             canvas->TextDraw(smallFont, sub, textX, y + 21, textW + 40, 15,
                              row.enabled ? eTextColor::REGULAR : eTextColor::GRAY, eTextAlignment::MIDDLE_LEFT);
             if (isCurrent)

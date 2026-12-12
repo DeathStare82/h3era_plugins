@@ -34,6 +34,9 @@
     <ClCompile Include="Sources.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ErmApi.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="aoe_attack.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

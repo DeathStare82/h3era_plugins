@@ -19,46 +19,66 @@ constexpr int kStockButtonWidth = 46;
 constexpr LPCSTR kButtonDef = "icmAltq.def";
 constexpr INT kCursorArrowFrame = 6; // CRCOMBAT.def pointer
 constexpr INT kCursorCombat = 2;
+constexpr DWORD kAltRepeatMs = 500; // a hotkey "click" this soon after ALT was seen down or released is ALT's
 INT actionDepth = 0;
 // Width actually used for the action button: the stock DEF is 44 px, the H2-style one is 46 px.
 int buttonWidth = kButtonWidth;
 BOOL altHeld = FALSE;
-DWORD altKeyTick = 0; // when ALT last reached the combat procedure as a key
+DWORD altKeyTick = 0;  // when an ALT press was last used or released
+DWORD altSeenTick = 0; // when ALT was last seen held down
 
-LPCSTR ActionText(eAction action, bool rightClick)
+struct Fallback
 {
-    struct Fallback
-    {
-        LPCSTR hint, description;
-    };
+    LPCSTR hint, description;
+};
+
+const Fallback &FallbackText(eAction action)
+{
     static const Fallback texts[] = {
-        {"Default action: the game chooses as usual.",
-         "{Default action}\n\nThe game chooses what the stack does, as it always has. Click the action button to open "
-         "the list of the stack's actions, or press ALT to switch to the next one. The button always shows the "
-         "current action. Every turn starts from the default action."},
+        {"No action to choose.", "{Action button}\n\nThe button shows the stack's action. This stack has nothing to "
+                                 "switch to."},
         {"Melee attack.", "{Melee attack}\n\nAttack in melee instead of shooting or casting a creature spell."},
         {"Shoot.", "{Shoot}\n\nAn ordinary shot at an enemy stack. Ammo and the usual shooting limits apply."},
         {"Creature spell.",
          "{Creature spell}\n\nUse the creature's spell or ability. Spells on living targets still allow ordinary "
          "movement. For corpses within reach, the Move mode walks there without raising them."},
-        {"Move without resurrecting.",
-         "{Move}\n\nMove onto an allied corpse instead of raising it. Usable when the stack can raise the dead and "
-         "can reach such a hex."},
+        {"Move.", "{Move}\n\nOnly walk: no attack, no creature spell. A stack that raises the dead walks onto an "
+                  "allied corpse without raising it."},
         {"Attack and return.", "{Attack and return}\n\nReturn to the starting hex after attacking."},
         {"Attack and stay.", "{Attack and stay}\n\nStay next to the target after attacking."},
-        {"Area shot: choose a hex (G).",
-         "{Area shot}\n\nOpens the target picker (also G). Click a hex to shoot there; empty hexes and allies can be "
-         "chosen too. ESC or a right-click cancels without using the turn. The centre hex and the six around it are "
-         "hit. Uses one shot."},
+        {"Area shot: aim at a hex (G: on/off).",
+         "{Area shot}\n\nThe hexes and stacks the shot hits light up under the mouse. Click a hex to shoot there; "
+         "empty hexes and allies can be chosen too. The broken arrow shows half damage (range or walls). G or ESC "
+         "goes back to the stack's base action. The centre hex and the six around it are hit. Uses one shot."},
         {"Breath in place: attack a stack up to two hexes away (G).",
-         "{Breath in place}\n\nThe stack stays where it is and breathes on a stack up to two hexes away (also G; ESC or "
-         "a right-click on the battlefield goes back to the default action). Next to the stack it is an ordinary "
+         "{Breath in place}\n\nThe stack stays where it is and breathes on a stack up to two hexes away (also G; ESC "
+         "or a right-click on the battlefield goes back to the base action). Next to the stack it is an ordinary "
          "attack. Two hexes away in a straight line with a stack in between, that stack is attacked and the breath "
          "goes on to the target; an ally in between does not strike back. Two hexes away with nothing in between, "
          "only the target is hit, and it cannot retaliate. Not available two hexes away in network battles."},
+        {"Magic arrow (Magical): choose an enemy stack.",
+         "{Magic arrow}\n\nMagical lets the stack shoot a magic arrow instead of its own attack. Each arrow uses "
+         "some of Magical's turns: 2 at advanced level and above, 3 below. ESC goes back to the base action."},
+        {"Special ability.", "{Special ability}"},
     };
     const INT index = static_cast<INT>(action);
-    const Fallback &fallback = texts[index >= 0 && index < static_cast<INT>(eAction::COUNT) ? index : 0];
+    return texts[index >= 0 && index < static_cast<INT>(eAction::COUNT) ? index : 0];
+}
+
+// Status bar hint (rightClick false) or right-click description of a row; nullptr row: the stack has none.
+LPCSTR ActionText(const ActionRow *row, bool rightClick, const H3CombatCreature *stack)
+{
+    if (row && row->action == eAction::CUSTOM)
+    {
+        static std::string text;
+        if (rightClick)
+            text = !row->rmc.empty() ? row->rmc : "{" + std::string(RowName(*row, stack)) + "}\n\n" + row->sub;
+        else
+            text = !row->hint.empty() ? row->hint : std::string(RowName(*row, stack));
+        return text.c_str();
+    }
+    const eAction action = row ? row->action : eAction::NONE;
+    const Fallback &fallback = FallbackText(action);
     char key[64];
     snprintf(key, sizeof(key), "%s.%s", rightClick ? "rmc" : "hint", ActionKey(action));
     return Text(key, rightClick ? fallback.description : fallback.hint);
@@ -69,8 +89,29 @@ bool IsWarMachine(const H3CombatCreature *stack)
     return stack->type >= eCreature::CATAPULT && stack->type <= eCreature::ARROW_TOWER;
 }
 
-// The original resource had actions 0..6, the first replacement 0..7. Copies of existing frames stand in for any
-// action a supplied DEF does not have, so an older icmAltq.def still works.
+bool OnField(INT hex)
+{
+    return hex >= 0 && hex < 187 && hex % 17 != 0 && hex % 17 != 16;
+}
+
+INT HexUnderMouse(H3CombatManager *manager)
+{
+    INT x = 0, y = 0;
+    H3POINT::GetCursorPosition(x, y);
+    return manager && manager->dlg ? manager->SquareAtCoordinates(x - manager->dlg->GetX(), y - manager->dlg->GetY())
+                                   : -1;
+}
+
+H3CombatCreature *LiveStackAt(H3CombatManager *manager, INT hex)
+{
+    if (!manager || hex < 0 || hex >= 187)
+        return nullptr;
+    H3CombatCreature *stack = manager->squares[hex].GetCreature();
+    return stack && stack->numberAlive > 0 ? stack : nullptr;
+}
+
+// Older icmAltq.def files have fewer icons. Copies of existing frames stand in for any icon a supplied DEF does
+// not have (the area shot looks like the shot, the new icons like the creature spell), so an older DEF still works.
 void AddMissingFrames(H3LoadedDef *def)
 {
     if (!def || !def->groupsCount || !def->groups[0] || def->groups[0]->count < 21)
@@ -89,7 +130,9 @@ void AddMissingFrames(H3LoadedDef *def)
     {
         const INT frame = def->groups[0]->count;
         const eAction action = static_cast<eAction>(frame / 3);
-        const eAction donor = action == eAction::AREA_SHOT ? eAction::SHOOT : eAction::MELEE;
+        const eAction donor = action == eAction::AREA_SHOT                                      ? eAction::SHOOT
+                              : action == eAction::MAGIC_ARROW || action == eAction::CUSTOM ? eAction::CAST
+                                                                                              : eAction::MELEE;
         H3DefFrame *source = def->GetGroupFrame(0, static_cast<INT>(donor) * 3 + frame % 3);
         H3DefFrame *copy = H3ObjectAllocator<H3DefFrame>().allocate(1);
         if (!copy)
@@ -106,19 +149,20 @@ void AddMissingFrames(H3LoadedDef *def)
     }
 }
 
-void SetActionFrames(H3DlgCustomButton *button, eAction action)
+// The button's picture: the icon's normal / pressed frames, or its greyed frame for both when the button only
+// shows a fixed action (it still takes clicks, to say why nothing changes).
+void SetButtonIcon(H3DlgCustomButton *button, INT icon, bool greyed)
 {
-    const int frame = static_cast<int>(action) * 3;
     H3LoadedDef *def = button->GetDef();
-    if (def && def->groupsCount && def->groups[0] && static_cast<int>(def->groups[0]->count) > frame + 2)
-    {
-        button->SetFrame(frame);
-        button->SetClickFrame(frame + 1);
-        // Native drawing also uses disabled and selected frames. Its defaults
-        // are 2 and 3; frame 3 would incorrectly show melee on a neutral button.
-        IntAt(reinterpret_cast<INT>(button) + 0x3C) = frame + 2;
-        IntAt(reinterpret_cast<INT>(button) + 0x40) = frame;
-    }
+    const INT normal = IconFrame(def, icon, greyed ? 2 : 0);
+    if (normal < 0)
+        return;
+    const INT disabled = IconFrame(def, icon, 2);
+    button->SetFrame(normal);
+    button->SetClickFrame(greyed ? normal : IconFrame(def, icon, 1));
+    // Native drawing also uses disabled and selected frames. Its defaults are 2 and 3; frame 3 would show melee.
+    IntAt(reinterpret_cast<INT>(button) + 0x3C) = disabled;
+    IntAt(reinterpret_cast<INT>(button) + 0x40) = normal;
 }
 
 void RefreshInput()
@@ -150,6 +194,12 @@ bool IsDigitKey(INT key, INT &index)
         }
     return false;
 }
+
+bool IsSpecialMode(eAction action)
+{
+    return action == eAction::AREA_SHOT || action == eAction::BREATH || action == eAction::MAGIC_ARROW ||
+           action == eAction::CUSTOM;
+}
 } // namespace
 
 ActionSwitcher *ActionSwitcher::instance = nullptr;
@@ -175,7 +225,8 @@ SwitcherDlgPanel::SwitcherDlgPanel(H3CombatBottomPanel *panel)
     if (!actionSwitchButton)
         return;
     // ALT changes the mode without opening the list. It is read in the combat procedure; the hotkey is kept too,
-    // for setups where the key itself does not reach the procedure (a hotkey click with ALT held is not a click).
+    // for setups where the key itself does not reach the procedure. Its "click" is told apart from a mouse click
+    // (ALT seen held, or the mouse not on the button) and never opens the list.
     actionSwitchButton->AddHotkey(static_cast<INT>(eVKey::H3VK_ALT));
     AddMissingFrames(actionSwitchButton->GetDef());
     // Draw and click the whole frame when the DEF is wider than the stock 44 px.
@@ -223,23 +274,101 @@ BOOL SwitcherDlgPanel::CanInteract(H3CombatManager *manager) const
     return !actionDepth && manager && manager->action == eCombatAction::CANCEL && IsEligibleForCurrentPlayer(manager);
 }
 
-BOOL SwitcherDlgPanel::IsBreathModeFor(const H3CombatCreature *stack) const
+BOOL SwitcherDlgPanel::IsActiveFor(const H3CombatCreature *stack) const
 {
     H3CombatManager *manager = P_CombatManager->Get();
-    return stack && GetSelectedAction() == eAction::BREATH && currentStack == stack && manager &&
-           manager->activeStack == stack && IsEligibleForCurrentPlayer(manager);
+    return stack && currentStack == stack && manager && manager->activeStack == stack && !checkingAvailability &&
+           !checkingMovement && IsEligibleForCurrentPlayer(manager);
 }
 
-BOOL SwitcherDlgPanel::HasRow(eAction action) const
+INT SwitcherDlgPanel::ModeFlags() const
 {
-    return FindRow(action) != nullptr;
+    switch (selectedAction)
+    {
+    case eAction::AREA_SHOT:
+    case eAction::BREATH:
+        return modeflag::STAND_STILL;
+    case eAction::MAGIC_ARROW:
+        return magicFlags;
+    case eAction::CUSTOM: {
+        const ActionRow *row = SelectedRow();
+        return row ? row->flags : 0;
+    }
+    default:
+        return 0;
+    }
 }
 
-const ActionRow *SwitcherDlgPanel::FindRow(eAction action) const
+BOOL SwitcherDlgPanel::IsStandStillFor(const H3CombatCreature *stack) const
+{
+    if (!stack || stack != currentStack || checkingAvailability || checkingMovement)
+        return FALSE;
+    if (passTurnPending)
+        return TRUE;
+    H3CombatManager *manager = P_CombatManager->Get();
+    return manager && manager->activeStack == stack && IsEligibleForCurrentPlayer(manager) &&
+           (ModeFlags() & modeflag::STAND_STILL);
+}
+
+BOOL SwitcherDlgPanel::IsBreathModeFor(const H3CombatCreature *stack) const
+{
+    return GetSelectedAction() == eAction::BREATH && IsActiveFor(stack);
+}
+
+void SwitcherDlgPanel::ModeOf(const H3CombatCreature *stack, eAction &action, INT &customId) const
+{
+    action = eAction::NONE;
+    customId = 0;
+    if (!stack || stack != currentStack)
+        return;
+    action = selectedAction;
+    customId = GetSelectedCustom();
+}
+
+const ActionRow *SwitcherDlgPanel::FindRow(eAction action, INT customId) const
 {
     for (const ActionRow &row : rows)
-        if (row.action == action)
+        if (row.Is(action, customId))
             return &row;
+    return nullptr;
+}
+
+const ActionRow *SwitcherDlgPanel::BaseRow() const
+{
+    if (rows.empty())
+        return nullptr;
+    const ActionRow *row = nullptr;
+    // Magical's magic arrow while there is enough Magical for one; then the creature spell of a caster with casts
+    // left (Faerie Dragon...). Otherwise a unit that cannot attack starts from moving; a shooter that can shoot
+    // from shooting; a strike-and-return unit from returning; anything else from melee.
+    if ((row = FindRow(eAction::MAGIC_ARROW)) != nullptr && row->enabled)
+        return row;
+    if (castDefault && (row = FindRow(eAction::CAST)) != nullptr && row->enabled)
+        return row;
+    if (noAttack && (row = FindRow(eAction::MOVE)) != nullptr)
+        return row;
+    for (eAction action : {eAction::SHOOT, eAction::RETURN, eAction::MELEE, eAction::NO_RETURN, eAction::MOVE,
+                           eAction::CAST})
+        if ((row = FindRow(action)) != nullptr && row->enabled)
+            return row;
+    // Nothing plain is usable now: the first row, greyed (its restrictions still hold).
+    return &rows.front();
+}
+
+const ActionRow *SwitcherDlgPanel::NextAvailableRow() const
+{
+    if (rows.size() < 2)
+        return nullptr;
+    size_t start = 0;
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].Is(selectedAction, selectedCustom))
+            start = i;
+    for (size_t step = 1; step < rows.size(); ++step)
+    {
+        const ActionRow &row = rows[(start + step) % rows.size()];
+        if (row.enabled)
+            return &row;
+    }
     return nullptr;
 }
 
@@ -254,15 +383,21 @@ void SwitcherDlgPanel::InitNewStackAttackType()
     H3CombatManager *manager = P_CombatManager->Get();
     const auto oldRows = rows.size();
     const eAction oldSelection = selectedAction;
-    const BOOL oldButtonVisible = actionSwitchButton && actionSwitchButton->IsVisible();
+    const INT oldCustom = selectedCustom;
     actionsNeedRefresh = FALSE;
     rows.clear();
     actionOptions = StackActionOptions{};
+    scriptBlocked = StackActionOptions{};
+    noAttack = FALSE;
+    castDefault = FALSE;
     if (!IsEligibleForCurrentPlayer(manager))
     {
+        if (oldSelection == eAction::AREA_SHOT)
+            aoe::ResetTargeting(manager);
         currentStack = nullptr;
         selectedAction = eAction::NONE;
-        buttonNeedsRedraw |= oldButtonVisible;
+        selectedCustom = 0;
+        buttonNeedsRedraw |= oldSelection != eAction::NONE || oldRows != 0;
         battlefieldNeedsRedraw |= menuOpen;
         menuOpen = FALSE;
         UpdateButtonStates();
@@ -270,31 +405,35 @@ void SwitcherDlgPanel::InitNewStackAttackType()
     }
 
     H3CombatCreature *stack = manager->activeStack;
-    // A new turn of a stack always starts from the default action.
+    // A new turn of a stack always starts from its base action.
     const bool newTurn = currentStack != stack || currentTurn != manager->turn;
     currentStack = stack;
     currentTurn = manager->turn;
+    const INT stackId = stack->Index();
 
-    bool hasShooting = false, hasArea = false, hasSpell = false, raises = false, hasReturn = false, hasBreath = false;
+    bool canAct = false, hasShooting = false, hasArea = false, hasSpell = false, raises = false, hasReturn = false,
+         hasBreath = false;
     checkingAvailability = TRUE;
     if (stack->numberAlive > 0 && !stack->activeSpellDuration[eSpell::BLIND] &&
         !stack->activeSpellDuration[eSpell::STONE] && !stack->activeSpellDuration[eSpell::PARALYZE])
     {
         // What the unit can do at all (rows), then what it can do now (enabled rows).
+        canAct = true;
         const bool warMachine = IsWarMachine(stack);
-        hasShooting = stack->info.shooter && stack->type != eCreature::CATAPULT;
-        hasArea = aoe::HasAbility(stack);
-        hasSpell = !warMachine && source::HasCreatureSpell(stack);
+        noAttack = custom::NoAttack(stack);
+        hasShooting = !noAttack && stack->info.shooter && stack->type != eCreature::CATAPULT;
+        hasArea = !noAttack && aoe::HasAbility(stack);
+        const INT castSource = warMachine ? 0 : source::CastSource(stack);
         raises = !warMachine && source::CanResurrect(stack);
-        hasReturn = !warMachine && source::HasStrikeAndReturn(stack);
-        hasBreath = breath::HasAbility(stack);
+        hasReturn = !noAttack && !warMachine && source::HasStrikeAndReturn(stack);
+        hasBreath = !noAttack && breath::HasAbility(stack);
 
-        actionOptions.melee = !warMachine;
+        actionOptions.melee = !warMachine && !noAttack;
         actionOptions.shoot = hasShooting && ActionSwitcher::CanShootNormally(stack);
-        actionOptions.areaShot = aoe::IsAvailable(stack);
+        actionOptions.areaShot = hasArea && aoe::IsAvailable(stack);
         actionOptions.attackReturn = hasReturn;
         actionOptions.breath = hasBreath;
-        if (stack->info.spellCharges > 0)
+        if (castSource != 0 && stack->info.spellCharges > 0)
         {
             for (int hex = 0; hex < 187; ++hex)
             {
@@ -314,79 +453,155 @@ void SwitcherDlgPanel::InitNewStackAttackType()
                     canCast = TRUE;
             }
         }
+        // A spell the game knows only by trying (the Typhon editor's): once seen, the row stays for the battle,
+        // greyed when there is no target or no cast left.
+        const bool castsNow = actionOptions.castEnemy || actionOptions.castAlly || actionOptions.castHex;
+        if (castsNow && stackId >= 0 && stackId < 42)
+            castSeen[stackId] = true;
+        hasSpell = castSource == 1 ||
+                   (castSource == -1 && (castsNow || (stackId >= 0 && stackId < 42 && castSeen[stackId])));
+        // A caster starts its turns casting while it can (json cast_default: "0" no, "1" yes; resurrection: no).
+        char key[48];
+        snprintf(key, sizeof(key), "cast_default.%d", stack->type);
+        castDefault = hasSpell && JsonInt(key, raises ? 0 : 1) != 0;
     }
     const StackActionOptions physical = actionOptions;
     ActionSwitcher::Get().DetermineStackActions(stack, actionOptions);
     checkingAvailability = FALSE;
+    // What the ERM determination took away from what the game allows: only that is enforced by the hooks, so a
+    // shot an ERM script makes possible later in the turn is not refused.
+    scriptBlocked.melee = physical.melee && !actionOptions.melee;
+    scriptBlocked.shoot = physical.shoot && !actionOptions.shoot;
+    scriptBlocked.areaShot = physical.areaShot && !actionOptions.areaShot;
+    scriptBlocked.castEnemy = physical.castEnemy && !actionOptions.castEnemy;
+    scriptBlocked.castAlly = physical.castAlly && !actionOptions.castAlly;
+    scriptBlocked.castHex = physical.castHex && !actionOptions.castHex;
+    scriptBlocked.attackReturn = physical.attackReturn && !actionOptions.attackReturn;
+    scriptBlocked.breath = physical.breath && !actionOptions.breath;
 
     LPCSTR disabledByScript = Text("reason.disabled", "Not allowed now");
-    auto reasonFor = [&](BOOL allowed, BOOL physicallyAllowed, LPCSTR why) -> LPCSTR {
-        return allowed ? nullptr : physicallyAllowed ? disabledByScript : why;
+    auto reasonFor = [&](BOOL allowed, BOOL physicallyAllowed, LPCSTR why) -> std::string {
+        return allowed ? std::string() : physicallyAllowed ? disabledByScript : (why ? why : "");
     };
-    rows.push_back(ActionRow{eAction::NONE, TRUE, nullptr});
-    if (actionOptions.melee || physical.melee)
+    auto add = [&](eAction action, BOOL enabled, const std::string &reason) -> ActionRow & {
+        ActionRow row;
+        row.action = action;
+        row.enabled = enabled;
+        if (!enabled)
+            row.reason = reason;
+        rows.push_back(row);
+        return rows.back();
+    };
+    if (canAct)
     {
-        if (hasReturn)
+        // The base attack row first: melee (or return / stay); a unit that cannot attack has "move" instead.
+        if (noAttack)
+            add(eAction::MOVE, TRUE, std::string());
+        else if (actionOptions.melee || physical.melee)
         {
-            const BOOL allowed = actionOptions.melee && actionOptions.attackReturn;
-            const LPCSTR why = reasonFor(allowed, physical.melee, disabledByScript);
-            rows.push_back(ActionRow{eAction::RETURN, allowed, why});
-            rows.push_back(ActionRow{eAction::NO_RETURN, allowed, why});
+            if (hasReturn)
+            {
+                const BOOL allowed = actionOptions.melee && actionOptions.attackReturn;
+                const std::string why = reasonFor(allowed, physical.melee, disabledByScript);
+                add(eAction::RETURN, allowed, why);
+                add(eAction::NO_RETURN, allowed, why);
+            }
+            else
+                add(eAction::MELEE, actionOptions.melee, reasonFor(actionOptions.melee, physical.melee, disabledByScript));
         }
-        else if (hasShooting || hasArea || hasSpell)
-            rows.push_back(ActionRow{eAction::MELEE, actionOptions.melee, reasonFor(actionOptions.melee, physical.melee, disabledByScript)});
+        if (hasShooting)
+        {
+            LPCSTR why = stack->info.numberShots <= 0 ? Text("reason.no_shots", "No shots left")
+                                                      : Text("reason.cannot_shoot", "Enemies too close");
+            add(eAction::SHOOT, actionOptions.shoot, reasonFor(actionOptions.shoot, physical.shoot, why));
+        }
+        if (hasArea)
+        {
+            LPCSTR why = stack->info.numberShots <= 0 ? Text("reason.no_shots", "No shots left")
+                                                      : Text("reason.cannot_shoot", "Enemies too close");
+            add(eAction::AREA_SHOT, actionOptions.areaShot, reasonFor(actionOptions.areaShot, physical.areaShot, why));
+        }
+        if (hasSpell)
+        {
+            const BOOL allowed = actionOptions.castEnemy || actionOptions.castAlly || actionOptions.castHex;
+            const BOOL physicallyAllowed = physical.castEnemy || physical.castAlly || physical.castHex;
+            LPCSTR why = stack->info.spellCharges <= 0 ? Text("reason.no_charges", "No casts left")
+                         : raises                      ? Text("reason.no_corpse", "No corpse within reach")
+                                                       : Text("reason.no_target", "No target");
+            add(eAction::CAST, allowed, reasonFor(allowed, physicallyAllowed, why));
+        }
+        const magical::State magic = magical::For(stack);
+        magicFlags = magical::Flags();
+        if (magic.present)
+        {
+            ErtValues v;
+            v.Set("Y1", magic.cost);
+            v.Set("Y2", magic.duration);
+            add(eAction::MAGIC_ARROW, magic.duration >= magic.cost,
+                FormatErt(Text("magical.reason", "Magical too short (needs %Y1, has %Y2)"), v));
+        }
+        if (raises && !noAttack)
+            add(eAction::MOVE, actionOptions.castHex,
+                reasonFor(actionOptions.castHex, physical.castHex,
+                          stack->info.spellCharges <= 0 ? Text("reason.no_charges", "No casts left")
+                                                        : Text("reason.no_corpse", "No corpse within reach")));
+        if (hasBreath)
+            add(eAction::BREATH, actionOptions.breath && actionOptions.melee,
+                reasonFor(actionOptions.breath && actionOptions.melee, physical.breath, disabledByScript));
+        // Rows of the mod's ERM abilities (MVA_AddUnitAction / MVA_AddStackAction), in the order they were added.
+        for (const custom::RowDef &def : custom::RowsFor(stack))
+        {
+            std::string reason;
+            const bool enabled = custom::RowEnabled(stack, def.id, reason);
+            ActionRow &row = add(eAction::CUSTOM, enabled, reason.empty() ? std::string(disabledByScript) : reason);
+            row.customId = def.id;
+            row.icon = def.icon;
+            row.flags = def.flags;
+            row.name = def.name;
+            row.sub = def.sub;
+            row.hint = def.hint;
+            row.rmc = def.rmc;
+        }
     }
-    if (hasShooting)
-    {
-        LPCSTR why = stack->info.numberShots <= 0 ? Text("reason.no_shots", "No shots left")
-                                                  : Text("reason.cannot_shoot", "Enemies too close");
-        rows.push_back(ActionRow{eAction::SHOOT, actionOptions.shoot, reasonFor(actionOptions.shoot, physical.shoot, why)});
-    }
-    if (hasArea)
-    {
-        LPCSTR why = stack->info.numberShots <= 0 ? Text("reason.no_shots", "No shots left")
-                                                  : Text("reason.cannot_shoot", "Enemies too close");
-        rows.push_back(ActionRow{eAction::AREA_SHOT, actionOptions.areaShot,
-                                 reasonFor(actionOptions.areaShot, physical.areaShot, why)});
-    }
-    if (hasSpell)
-    {
-        const BOOL allowed = actionOptions.castEnemy || actionOptions.castAlly || actionOptions.castHex;
-        const BOOL physicallyAllowed = physical.castEnemy || physical.castAlly || physical.castHex;
-        LPCSTR why = stack->info.spellCharges <= 0 ? Text("reason.no_charges", "No casts left")
-                     : raises                      ? Text("reason.no_corpse", "No corpse within reach")
-                                                   : Text("reason.no_target", "No target");
-        rows.push_back(ActionRow{eAction::CAST, allowed, reasonFor(allowed, physicallyAllowed, why)});
-    }
-    if (raises)
-        rows.push_back(ActionRow{eAction::MOVE, actionOptions.castHex,
-                                 reasonFor(actionOptions.castHex, physical.castHex,
-                                           stack->info.spellCharges <= 0
-                                               ? Text("reason.no_charges", "No casts left")
-                                               : Text("reason.no_corpse", "No corpse within reach"))});
-    if (hasBreath)
-        rows.push_back(ActionRow{eAction::BREATH, actionOptions.breath && actionOptions.melee,
-                                 reasonFor(actionOptions.breath && actionOptions.melee, physical.breath, disabledByScript)});
 
     if (newTurn)
     {
-        selectedAction = eAction::NONE;
         if (menuOpen)
             battlefieldNeedsRedraw = TRUE;
         menuOpen = FALSE;
         hoveredRow = -1;
+        breathHintHex = modeHintHex = -1;
+        reportedAction = eAction::NONE;
+        reportedCustom = 0;
+        lastStandStill = FALSE;
     }
-    const ActionRow *row = FindRow(selectedAction);
-    if (!row || !row->enabled || selectedAction == eAction::AREA_SHOT)
-        selectedAction = eAction::NONE;
-    if (rows.size() < 2)
+    const ActionRow *row = newTurn ? nullptr : SelectedRow();
+    if (!row || !row->enabled)
+    {
+        const ActionRow *base = BaseRow();
+        selectedAction = base ? base->action : eAction::NONE;
+        selectedCustom = base ? base->customId : 0;
+    }
+    if (oldSelection == eAction::AREA_SHOT && selectedAction != eAction::AREA_SHOT)
+        aoe::ResetTargeting(manager);
+    if (!Switchable())
     {
         battlefieldNeedsRedraw |= menuOpen;
         menuOpen = FALSE;
     }
     menuNeedsRender = TRUE;
-    buttonNeedsRedraw |= oldRows != rows.size() || oldSelection != selectedAction ||
-                         oldButtonVisible != (rows.size() > 1);
+    const bool changed = oldSelection != selectedAction || oldCustom != selectedCustom;
+    buttonNeedsRedraw |= oldRows != rows.size() || changed || newTurn;
+    if (newTurn || changed)
+    {
+        // Called at the next message of the battle window, when everything is settled.
+        actionChangedPending = TRUE;
+        changeCause = newTurn ? changecause::TURN_START : changecause::AUTO;
+    }
+    // A default that stands still (magic arrow...) needs the movement range redone, as SelectAction does.
+    const BOOL standStill = (ModeFlags() & modeflag::STAND_STILL) != 0;
+    if (standStill != lastStandStill)
+        shadingNeedsRegen = TRUE;
     PublishStrikeReturn();
     UpdateButtonStates();
 }
@@ -412,23 +627,6 @@ BOOL SwitcherDlgPanel::CanMoveToHex(H3CombatManager *manager, H3CombatCreature *
     return cursor == 1 || cursor == 2;
 }
 
-eAction SwitcherDlgPanel::NextAvailableAction(eAction from) const
-{
-    if (rows.size() < 2)
-        return eAction::NONE;
-    size_t start = 0;
-    for (size_t i = 0; i < rows.size(); ++i)
-        if (rows[i].action == from)
-            start = i;
-    for (size_t step = 1; step < rows.size(); ++step)
-    {
-        const ActionRow &row = rows[(start + step) % rows.size()];
-        if (row.enabled)
-            return row.action;
-    }
-    return from;
-}
-
 void SwitcherDlgPanel::UpdateMenuLayout()
 {
     if (!menu.item || !actionSwitchButton)
@@ -437,7 +635,7 @@ void SwitcherDlgPanel::UpdateMenuLayout()
     {
         menuNeedsRender = FALSE;
         LPCSTR title = currentStack && currentStack->info.nameSingular ? currentStack->info.nameSingular : "";
-        menu.Render(rows, selectedAction, title, actionSwitchButton->GetDef(), hoveredRow, currentStack);
+        menu.Render(rows, SelectedRow(), title, actionSwitchButton->GetDef(), hoveredRow, currentStack);
     }
     // Above the bottom bar, right edge on the button's right edge.
     const INT left = actionSwitchButton->GetX() + buttonWidth - ActionMenu::WIDTH;
@@ -449,11 +647,11 @@ void SwitcherDlgPanel::UpdateMenuLayout()
 void SwitcherDlgPanel::UpdateButtonStates()
 {
     H3CombatManager *manager = P_CombatManager->Get();
-    const BOOL eligible = IsEligibleForCurrentPlayer(manager);
-    const BOOL special = eligible && rows.size() > 1;
+    const BOOL eligible = IsEligibleForCurrentPlayer(manager) && currentStack == manager->activeStack;
+    const BOOL switchable = eligible && Switchable();
     if (menu.item)
     {
-        if (special && menuOpen)
+        if (switchable && menuOpen)
         {
             UpdateMenuLayout();
             menu.item->Show();
@@ -461,47 +659,106 @@ void SwitcherDlgPanel::UpdateButtonStates()
         else
             menu.item->HideDeactivate();
     }
-    if (actionSwitchButton)
+    if (!actionSwitchButton)
+        return;
+    const ActionRow *row = eligible ? SelectedRow() : nullptr;
+    // The texts stay where the button can read them while it lives (rows are rebuilt).
+    static char hint[256];
+    static char description[1024];
+    if (!eligible)
+        snprintf(hint, sizeof(hint), "%s", Text("button.hint_idle", "Action button: the action of your stack."));
+    else
+        snprintf(hint, sizeof(hint),
+                 switchable ? Text("button.hint", "Current action: %s. Click: list of actions, ALT: next action.")
+                            : Text("button.hint_fixed", "Current action: %s (nothing to switch to)."),
+                 row ? RowName(*row, currentStack) : Text("row.none.name", "No action"));
+    snprintf(description, sizeof(description), "%s", ActionText(row, true, currentStack));
+    actionSwitchButton->SetHints(hint, description, FALSE);
+    // The button shows the current action; a stack with one action has that action fixed and greyed.
+    SetButtonIcon(actionSwitchButton, row ? row->Icon() : static_cast<INT>(eAction::NONE), !switchable);
+    if (!eligible)
     {
-        const eAction shown = special ? selectedAction : eAction::NONE;
-        static char hint[256];
-        snprintf(hint, sizeof(hint), Text("button.hint", "Current action: %s. Click: list of actions, ALT: next action."),
-                  RowName(shown, currentStack));
-        actionSwitchButton->SetHints(hint, ActionText(shown, true), FALSE);
-        SetActionFrames(actionSwitchButton, shown);
-        if (!eligible)
-        {
-            actionSwitchButton->Show();
-            actionSwitchButton->DeActivate();
-            actionSwitchButton->RemoveState(eControlState::PRESSED | eControlState::SELECTED);
-            actionSwitchButton->Shade();
-        }
-        else if (special)
-        {
-            actionSwitchButton->UnShade();
-            actionSwitchButton->ShowActivate();
-        }
-        else
-            actionSwitchButton->HideDeactivate();
+        actionSwitchButton->Show();
+        actionSwitchButton->DeActivate();
+        actionSwitchButton->RemoveState(eControlState::PRESSED | eControlState::SELECTED);
+        actionSwitchButton->Shade();
+    }
+    else
+    {
+        actionSwitchButton->UnShade();
+        actionSwitchButton->ShowActivate();
     }
 }
 
 void SwitcherDlgPanel::PublishStrikeReturn() const
 {
     // The mod's ERM damage hint reads i^StrikeReturn^: 20 = return after the attack, 17 = stay.
-    if (currentStack && (HasRow(eAction::RETURN) || HasRow(eAction::NO_RETURN)))
+    if (currentStack && (FindRow(eAction::RETURN) || FindRow(eAction::NO_RETURN)))
         source::SetErmInt("StrikeReturn", selectedAction == eAction::NO_RETURN ? 17 : 20);
+}
+
+// !?FU(MVA_OnActionChanged): x1 stack, x2 action, x3 id of an ERM row, x4 why (changecause), x5/x6 the action and
+// id before. A change the script makes inside it (MVA_SelectStackAction...) is told after it returns.
+void SwitcherDlgPanel::FireActionChanged(INT cause)
+{
+    actionChangedPending = TRUE;
+    changeCause = cause;
+    FlushActionChanged();
+}
+
+void SwitcherDlgPanel::FlushActionChanged()
+{
+    static bool firing = false;
+    if (firing)
+        return; // the call running now picks it up when the script returns
+    firing = true;
+    for (INT guard = 0; actionChangedPending && guard < 8; ++guard)
+    {
+        actionChangedPending = FALSE;
+        if (!currentStack)
+            break;
+        const INT cause = changeCause;
+        const eAction before = reportedAction;
+        const INT beforeCustom = reportedCustom;
+        reportedAction = selectedAction;
+        reportedCustom = GetSelectedCustom();
+        // A script's own change that ends where it started is not news; the player's re-pick of a row is.
+        if (cause == changecause::ERM && before == reportedAction && beforeCustom == reportedCustom)
+            continue;
+        const INT function = source::ErmFunctionId("MVA_OnActionChanged");
+        if (function <= 0)
+            continue;
+        const INT args[6] = {currentStack->Index(), static_cast<INT>(reportedAction), reportedCustom, cause,
+                             static_cast<INT>(before), beforeCustom};
+        source::CallErm(function, args, 6, nullptr);
+        if (instance != this)
+            break;
+    }
+    actionChangedPending = FALSE;
+    firing = false;
+}
+
+void SwitcherDlgPanel::RegenerateShading(H3CombatManager *manager)
+{
+    // Movement shading for the current mode (stand-still modes have none), redrawn from the clean background.
+    shadingNeedsRegen = FALSE;
+    lastStandStill = (ModeFlags() & modeflag::STAND_STILL) != 0;
+    THISCALL_3(INT, 0x4934B0, manager, 0, 1);
+    manager->doNotDrawShade = FALSE;
+    battlefieldNeedsRedraw = TRUE;
 }
 
 void SwitcherDlgPanel::OpenMenu(const BOOL open)
 {
-    const BOOL value = open && rows.size() > 1;
+    const BOOL value = open && Switchable();
     if (menuOpen == value)
         return;
     menuOpen = value;
     hoveredRow = -1;
     menuNeedsRender = TRUE;
     battlefieldNeedsRedraw = TRUE;
+    if (value && selectedAction == eAction::AREA_SHOT)
+        aoe::Leave(P_CombatManager->Get());
     UpdateButtonStates();
     if (value)
         ShowStatus(Text("menu.status", "Choose the stack's action."));
@@ -528,17 +785,25 @@ void SwitcherDlgPanel::ShowRowHint(const INT row)
     const ActionRow &r = rows[row];
     if (r.enabled)
     {
-        ShowStatus(ActionText(r.action, false));
+        ShowStatus(ActionText(&r, false, currentStack));
         return;
     }
     static char text[256];
-    snprintf(text, sizeof(text), "%s: %s", RowName(r.action, currentStack), r.reason ? r.reason : "");
+    snprintf(text, sizeof(text), "%s: %s", RowName(r, currentStack), r.reason.c_str());
     ShowStatus(text);
 }
 
-void SwitcherDlgPanel::SelectAction(eAction action, H3CombatManager *manager)
+void SwitcherDlgPanel::ShowFixedMessage()
 {
-    const ActionRow *row = FindRow(action);
+    std::string text = Text("button.fixed", "This stack has no other action to switch to.");
+    if (rows.size() == 1 && !rows[0].enabled && !rows[0].reason.empty())
+        text += std::string(" (") + RowName(rows[0], currentStack) + ": " + rows[0].reason + ")";
+    ShowStatus(text.c_str());
+}
+
+void SwitcherDlgPanel::SelectAction(eAction action, INT customId, H3CombatManager *manager, INT cause)
+{
+    const ActionRow *row = FindRow(action, customId);
     if (!CanInteract(manager) || !row || !row->enabled)
         return;
     if (menuOpen)
@@ -546,16 +811,12 @@ void SwitcherDlgPanel::SelectAction(eAction action, H3CombatManager *manager)
         menuOpen = FALSE;
         battlefieldNeedsRedraw = TRUE;
     }
-    if (action == eAction::AREA_SHOT)
-    {
-        OpenAreaPicker(manager);
-        return;
-    }
-    const bool changed = selectedAction != action;
-    if (changed)
+    const bool changed = !row->Is(selectedAction, selectedCustom);
+    if (changed && selectedAction == eAction::AREA_SHOT)
         aoe::ResetTargeting(manager);
     selectedAction = action;
-    breathHintHex = -1;
+    selectedCustom = action == eAction::CUSTOM ? customId : 0;
+    breathHintHex = modeHintHex = -1;
     PublishStrikeReturn();
     // Recalculate the native cursor at the next mouse message, even on the same hex.
     manager->mouseCoord = -1;
@@ -563,12 +824,61 @@ void SwitcherDlgPanel::SelectAction(eAction action, H3CombatManager *manager)
     buttonNeedsRedraw = TRUE;
     menuNeedsRender = TRUE;
     UpdateButtonStates();
-    // Regenerate the movement shading (the breath mode stands still), redraw, and enqueue a mouse move
-    // to update the cursor and the hint even on the same hex.
-    THISCALL_3(INT, 0x4934B0, manager, 0, 1);
-    battlefieldNeedsRedraw = TRUE;
+    // Regenerate the movement shading (stand-still modes have none), redraw from the clean background, and
+    // enqueue a mouse move to update the cursor and the hint even on the same hex.
+    RegenerateShading(manager);
     Refresh();
     RefreshInput();
+    // What the new mode does, on the status bar (ERM rows: their hint).
+    if (const ActionRow *selected = SelectedRow())
+        ShowStatus(ActionText(selected, false, currentStack));
+    // Every change, and the player's pick of the row that is already chosen (a script may open its window again).
+    if (changed || cause == changecause::PLAYER)
+        FireActionChanged(cause);
+}
+
+void SwitcherDlgPanel::SelectBase(H3CombatManager *manager, INT cause)
+{
+    if (const ActionRow *base = BaseRow())
+        SelectAction(base->action, base->customId, manager, cause);
+}
+
+BOOL SwitcherDlgPanel::SelectFromErm(const H3CombatCreature *stack, eAction action, INT customId)
+{
+    H3CombatManager *manager = P_CombatManager->Get();
+    if (!stack || !manager || manager->activeStack != stack || !CanInteract(manager))
+        return FALSE;
+    if (actionsNeedRefresh || currentStack != stack || currentTurn != manager->turn)
+        InitNewStackAttackType();
+    if (currentStack != stack)
+        return FALSE;
+    if (action == eAction::NONE)
+    {
+        // The stack's default action (what its turn started from).
+        const ActionRow *base = BaseRow();
+        if (!base)
+            return FALSE;
+        action = base->action;
+        customId = base->customId;
+    }
+    const ActionRow *row = FindRow(action, customId);
+    if (!row || !row->enabled)
+        return FALSE;
+    SelectAction(action, customId, manager, changecause::ERM);
+    return TRUE;
+}
+
+void SwitcherDlgPanel::DefaultOf(const H3CombatCreature *stack, eAction &action, INT &customId) const
+{
+    action = eAction::NONE;
+    customId = 0;
+    if (!stack || stack != currentStack)
+        return;
+    if (const ActionRow *base = BaseRow())
+    {
+        action = base->action;
+        customId = base->customId;
+    }
 }
 
 void SwitcherDlgPanel::CycleByAlt(H3CombatManager *manager)
@@ -577,50 +887,13 @@ void SwitcherDlgPanel::CycleByAlt(H3CombatManager *manager)
     if (altHeld)
         return;
     altHeld = TRUE;
+    altKeyTick = GetTickCount();
     const BOOL wasOpen = menuOpen;
-    SelectAction(NextAvailableAction(selectedAction), manager);
-    if (wasOpen && selectedAction != eAction::AREA_SHOT && manager->action == eCombatAction::CANCEL)
+    if (const ActionRow *next = NextAvailableRow())
+        SelectAction(next->action, next->customId, manager);
+    if (wasOpen && manager->action == eCombatAction::CANCEL)
         OpenMenu(TRUE);
     Refresh();
-}
-
-void SwitcherDlgPanel::OpenAreaPicker(H3CombatManager *manager)
-{
-    // G, ALT and the list share this single transient target picker. It is selected only while it is open.
-    const eAction before = selectedAction == eAction::AREA_SHOT ? eAction::NONE : selectedAction;
-    selectedAction = eAction::AREA_SHOT;
-    pickerRequest = 0;
-    pendingButton = -1;
-    UpdateButtonStates();
-    buttonNeedsRedraw = TRUE;
-    Refresh();
-    aoe::OpenForActiveStack();
-    if (manager->action == eCombatAction::SHOOT)
-        return; // confirmed: the shot is processed next
-    const INT request = pickerRequest;
-    pickerRequest = 0;
-    pendingButton = -1;
-    selectedAction = before;
-    if (request == 1)
-    {
-        // ALT in the picker: on to the mode after the area shot. Leave the picker first; never nest dialogs.
-        const eAction next = NextAvailableAction(eAction::AREA_SHOT);
-        if (next != eAction::AREA_SHOT)
-        {
-            SelectAction(next, manager);
-            return;
-        }
-    }
-    manager->mouseCoord = -1;
-    manager->moveType = -99;
-    if (request == 2)
-        OpenMenu(TRUE);
-    UpdateButtonStates();
-    buttonNeedsRedraw = TRUE;
-    battlefieldNeedsRedraw |= manager->action == eCombatAction::CANCEL;
-    Refresh();
-    THISCALL_1(void, 0x472730, manager->dlg);
-    RefreshInput();
 }
 
 BOOL SwitcherDlgPanel::ButtonContains(const INT screenX, const INT screenY) const
@@ -638,34 +911,6 @@ BOOL SwitcherDlgPanel::MenuContains(const INT screenX, const INT screenY, INT &x
     x = screenX - menu.item->GetAbsoluteX();
     y = screenY - menu.item->GetAbsoluteY();
     return x >= 0 && y >= 0 && x < ActionMenu::WIDTH && y < menu.height;
-}
-
-BOOL SwitcherDlgPanel::HandleAreaShotSwitch(H3Msg *msg)
-{
-    H3CombatManager *manager = P_CombatManager->Get();
-    if (!msg || selectedAction != eAction::AREA_SHOT || !IsEligibleForCurrentPlayer(manager) || rows.size() < 2)
-        return FALSE;
-    // The target picker deactivates the parent dialog: ALT and a click on the action button are read here.
-    // The ALT press that opened the picker (held, repeating) does not count.
-    if (altHeld && !AltDown())
-        altHeld = FALSE;
-    if (msg->IsKeyDown() && msg->GetKey() == eVKey::H3VK_ALT && !altHeld)
-    {
-        pickerRequest = 1;
-        altHeld = TRUE; // this key press is used up
-        return TRUE;
-    }
-    if (msg->command == eMsgCommand::MOUSE_BUTTON || static_cast<INT>(msg->command) == 8)
-    {
-        INT x = 0, y = 0;
-        H3POINT::GetCursorPosition(x, y);
-        if (ButtonContains(x, y))
-        {
-            pickerRequest = 2;
-            return TRUE;
-        }
-    }
-    return FALSE;
 }
 
 BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)
@@ -704,7 +949,7 @@ BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)
             return FALSE;
         if (row >= 0)
         {
-            H3Messagebox::RMB(ActionText(rows[row].action, true));
+            H3Messagebox::RMB(ActionText(&rows[row], true, currentStack));
             manager->mouseCoord = -1;
             RefreshInput();
         }
@@ -717,7 +962,7 @@ BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)
         if (msg->subtype == eMsgSubtype::LBUTTON_DOWN && row >= 0)
         {
             if (rows[row].enabled)
-                SelectAction(rows[row].action, manager);
+                SelectAction(rows[row].action, rows[row].customId, manager);
             else
                 ShowRowHint(row);
         }
@@ -738,16 +983,14 @@ BOOL SwitcherDlgPanel::HandleBreathMessage(H3CombatManager *manager, H3Msg *msg)
     // Battlefield clicks come as item 0 or 1 (0x474BC0); bar buttons have their own ids.
     if (msg->command != eMsgCommand::MOUSE_BUTTON || msg->itemId < 0 || msg->itemId > 1)
         return FALSE;
-    INT x = 0, y = 0;
-    H3POINT::GetCursorPosition(x, y);
-    const INT hex = manager->SquareAtCoordinates(x - manager->dlg->GetX(), y - manager->dlg->GetY());
-    const bool onField = hex >= 0 && hex < 187 && hex % 17 != 0 && hex % 17 != 16;
+    const INT hex = HexUnderMouse(manager);
+    const bool onField = OnField(hex);
     if (msg->subtype == eMsgSubtype::RBUTTON_DOWN)
     {
         if (!onField)
             return FALSE;
         // As the mod's ERM did: a right-click on the battlefield leaves the breath mode.
-        SelectAction(eAction::NONE, manager);
+        SelectBase(manager);
         return TRUE;
     }
     if (msg->subtype != eMsgSubtype::LBUTTON_DOWN)
@@ -761,15 +1004,120 @@ BOOL SwitcherDlgPanel::HandleBreathMessage(H3CombatManager *manager, H3Msg *msg)
     return FALSE;
 }
 
+// The area shot mode: the mouse on the battlefield aims (hit area, arrow / broken arrow cursor), a left click
+// shoots. The bottom bar, keys and right-clicks (creature information) stay the game's.
+BOOL SwitcherDlgPanel::HandleAreaMessage(H3CombatManager *manager, H3Msg *msg)
+{
+    const INT hex = HexUnderMouse(manager);
+    const bool onField = OnField(hex);
+    if (msg->IsMouseOver())
+    {
+        if (onField)
+        {
+            aoe::Hover(manager, hex);
+            return TRUE;
+        }
+        aoe::Leave(manager);
+        return FALSE;
+    }
+    if (msg->command != eMsgCommand::MOUSE_BUTTON || msg->itemId < 0 || msg->itemId > 1 || !onField)
+        return FALSE;
+    // The press shoots; its release is not the game's either. A hex the shot cannot go to: nothing happens.
+    if (msg->subtype == eMsgSubtype::LBUTTON_DOWN)
+        aoe::Fire(manager, hex);
+    return msg->subtype == eMsgSubtype::LBUTTON_DOWN || msg->subtype == eMsgSubtype::LBUTTON_CLICK;
+}
+
+// Magic arrow and ERM rows: a left click on the battlefield goes to !?FU(MVA_OnActionClick) first.
+//   x1 stack, x2 action (9 magic arrow, 10 ERM row), x3 id of the ERM row, x4 hex, x5 stack on the hex (-1 none)
+//   x6 (set by the script): 0 the game handles the click as usual, 1 done (the turn goes on),
+//                            2 done and the stack's turn ends (it stands still: the breath ERM's "BG:A2 D0")
+BOOL SwitcherDlgPanel::HandleErmModeMessage(H3CombatManager *manager, H3Msg *msg)
+{
+    if (msg->command != eMsgCommand::MOUSE_BUTTON || msg->subtype != eMsgSubtype::LBUTTON_DOWN ||
+        msg->itemId < 0 || msg->itemId > 1)
+        return FALSE;
+    const INT hex = HexUnderMouse(manager);
+    if (!OnField(hex))
+        return FALSE;
+    const INT function = source::ErmFunctionId("MVA_OnActionClick");
+    H3CombatCreature *stack = manager->activeStack;
+    if (function <= 0 || !stack)
+        return FALSE;
+    H3CombatCreature *target = LiveStackAt(manager, hex);
+    const INT args[6] = {stack->Index(), static_cast<INT>(selectedAction), GetSelectedCustom(), hex,
+                         target ? target->Index() : -1, 0};
+    INT results[16] = {};
+    if (!source::CallErm(function, args, 6, results))
+        return FALSE;
+    // The script may have changed the battle: only go on while it is still this stack's turn.
+    if (instance != this || !CanInteract(manager) || manager->activeStack != stack)
+        return TRUE;
+    switch (results[5])
+    {
+    case 1:
+        actionsNeedRefresh = TRUE;
+        modeHintHex = -1;
+        return TRUE;
+    case 2:
+        passTurnPending = TRUE;
+        manager->action = eCombatAction::WALK;
+        manager->actionParameter = -1;
+        manager->actionTarget = 0;
+        manager->actionParameter2 = -1;
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+void SwitcherDlgPanel::ShowModeHint(H3CombatManager *manager, H3CombatCreature *stack, INT hex,
+                                    H3CombatCreature *target)
+{
+    std::string text;
+    const bool enemy = target && target->side != stack->side;
+    if (selectedAction == eAction::MAGIC_ARROW)
+    {
+        const magical::State m = magical::For(stack);
+        ErtValues v;
+        v.Set("Y1", m.cost);
+        v.Set("Y2", m.duration);
+        v.Set("Z1", target && target->info.nameSingular ? target->info.nameSingular : "");
+        text = FormatErt(enemy ? Text("magical.hint_target", "Magic arrow at %Z1 (uses %Y1 of %Y2 turns of Magical).")
+                               : Text("magical.hint", "Choose an enemy stack for the magic arrow (uses %Y1 of %Y2 "
+                                                      "turns of Magical)."),
+                         v);
+    }
+    else if (const ActionRow *row = SelectedRow())
+        text = row->hint;
+    // !?FU(MVA_OnActionHint): x1 stack, x2 action, x3 id of the ERM row, x4 hex, x5 stack on the hex (-1 none).
+    // The script replaces the text with !!SN:W^MVA_Hint^/^text^; (left empty: the text above stays).
+    const INT function = source::ErmFunctionId("MVA_OnActionHint");
+    if (function > 0 && Era::SetAssocVarStrValue && Era::GetAssocVarStrValue)
+    {
+        Era::SetAssocVarStrValue("MVA_Hint", "");
+        const INT args[5] = {stack->Index(), static_cast<INT>(selectedAction), GetSelectedCustom(), hex,
+                             target ? target->Index() : -1};
+        source::CallErm(function, args, 5, nullptr);
+        Era::era_str replaced = Era::GetAssocVarStrValue("MVA_Hint");
+        if (replaced && replaced[0])
+            text = replaced;
+        if (replaced && Era::MemFree)
+            Era::MemFree(replaced);
+        Era::SetAssocVarStrValue("MVA_Hint", "");
+    }
+    if (!text.empty())
+        ShowStatus(text.c_str());
+    (void)manager;
+}
+
 void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
 {
     H3CombatCreature *stack = manager->activeStack;
     if (!stack || !manager->dlg)
         return;
-    INT x = 0, y = 0;
-    H3POINT::GetCursorPosition(x, y);
-    const INT hex = manager->SquareAtCoordinates(x - manager->dlg->GetX(), y - manager->dlg->GetY());
-    const bool onField = hex >= 0 && hex < 187 && hex % 17 != 0 && hex % 17 != 16;
+    const INT hex = HexUnderMouse(manager);
+    const bool onField = OnField(hex);
     if (selectedAction == eAction::BREATH)
     {
         if (!onField)
@@ -785,6 +1133,24 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
             breath::ShowHint(manager, stack, hex);
         }
         SetCombatCursor(target ? CURSOR_BREATH : CURSOR_FORBIDDEN);
+        return;
+    }
+    if (selectedAction == eAction::MAGIC_ARROW || selectedAction == eAction::CUSTOM)
+    {
+        if (!onField)
+        {
+            modeHintHex = -1;
+            return;
+        }
+        const INT flags = ModeFlags();
+        H3CombatCreature *target = LiveStackAt(manager, hex);
+        if (flags & modeflag::AIM_ENEMY)
+            SetCombatCursor(target && target->side != stack->side ? CURSOR_SHOOT : CURSOR_FORBIDDEN);
+        if ((flags & modeflag::KEEP_HINT) && hex != modeHintHex)
+        {
+            modeHintHex = hex;
+            ShowModeHint(manager, stack, hex, target);
+        }
         return;
     }
     // Raising a broken war machine (Combat_MvStackAbility's resurrection of war machines): a wrench instead of the
@@ -855,7 +1221,11 @@ INT __fastcall SwitcherDlgPanel::SwitchPanelButtonProcedure(H3Msg *msg)
 {
     if (instance && msg && msg->IsLeftClick() && ActionSwitcher::Get().IsEnabled() &&
         instance->CanInteract(P_CombatManager->Get()))
+    {
         instance->pendingButton = msg->itemId;
+        // The ALT hotkey's click carries the key's modifier.
+        instance->pendingFromAlt = (static_cast<INT>(msg->flags) & 32) != 0;
+    }
     return 0;
 }
 
@@ -865,8 +1235,15 @@ INT __stdcall SwitcherDlgPanel::H3CombatDlg_Procedure(HiHook *h, H3CombatManager
         return THISCALL_2(INT, h->GetDefaultFunc(), manager, msg);
 
     SwitcherDlgPanel &panel = *instance;
-    if (altHeld && !AltDown())
+    const DWORD now = GetTickCount();
+    if (AltDown())
+        altSeenTick = now;
+    else if (altHeld)
+    {
+        // A hotkey "click" that comes with the release of this press is the same press.
         altHeld = FALSE;
+        altKeyTick = now;
+    }
     if (!panel.CanInteract(manager))
     {
         aoe::ResetTargeting(manager);
@@ -883,33 +1260,63 @@ INT __stdcall SwitcherDlgPanel::H3CombatDlg_Procedure(HiHook *h, H3CombatManager
     }
     if (panel.actionsNeedRefresh || panel.currentStack != manager->activeStack || panel.currentTurn != manager->turn)
         panel.InitNewStackAttackType();
-    const BOOL special = panel.rows.size() > 1;
+    if (panel.shadingNeedsRegen)
+    {
+        // The turn started in a stand-still mode (magic arrow): no movement range.
+        panel.RegenerateShading(manager);
+        panel.Refresh();
+    }
+    if (panel.actionChangedPending)
+        panel.FlushActionChanged();
+    if (instance != &panel || !panel.CanInteract(manager) || panel.currentStack != manager->activeStack)
+        return THISCALL_2(INT, h->GetDefaultFunc(), manager, msg);
+    const BOOL switchable = panel.Switchable();
 
-    if (special && msg->IsKeyDown())
+    INT mouseX = 0, mouseY = 0;
+    H3POINT::GetCursorPosition(mouseX, mouseY);
+
+    if (msg->IsKeyDown())
     {
         const INT key = msg->GetKey();
         INT index = -1;
         if (key == eVKey::H3VK_ALT)
         {
-            panel.pendingButton = -1; // the button's ALT hotkey: the same key press
-            altKeyTick = GetTickCount();
-            panel.CycleByAlt(manager);
-            return TRUE;
+            // ALT: the next usable mode in list order, at once, without the list.
+            panel.pendingButton = -1;
+            if (switchable)
+            {
+                panel.CycleByAlt(manager);
+                return TRUE;
+            }
+            // Nothing to switch to: the key is the game's (and HD's) as before.
+            if (!altHeld)
+            {
+                altHeld = TRUE;
+                altKeyTick = now;
+            }
         }
         if (key == eVKey::H3VK_G)
         {
-            const ActionRow *area = panel.FindRow(eAction::AREA_SHOT);
-            if (area && area->enabled)
+            // G turns the area shot (or the breath in place) on and off, as before.
+            for (eAction mode : {eAction::AREA_SHOT, eAction::BREATH})
             {
+                const ActionRow *row = panel.FindRow(mode);
+                if (!row || !row->enabled)
+                    continue;
                 panel.pendingButton = -1;
-                panel.SelectAction(eAction::AREA_SHOT, manager);
+                if (panel.selectedAction == mode)
+                    panel.SelectBase(manager);
+                else
+                    panel.SelectAction(mode, 0, manager);
                 return TRUE;
             }
-            if (panel.HasRow(eAction::BREATH))
-            {
-                panel.SelectAction(panel.selectedAction == eAction::BREATH ? eAction::NONE : eAction::BREATH, manager);
-                return TRUE;
-            }
+        }
+        if (key == eVKey::H3VK_F)
+        {
+            // F casts the creature spell (Combat_MvStackAbility, the game): the spell mode first, then the game's F.
+            const ActionRow *cast = panel.FindRow(eAction::CAST);
+            if (cast && cast->enabled && panel.selectedAction != eAction::CAST)
+                panel.SelectAction(eAction::CAST, 0, manager);
         }
         if (key == eVKey::H3VK_ESCAPE)
         {
@@ -919,9 +1326,10 @@ INT __stdcall SwitcherDlgPanel::H3CombatDlg_Procedure(HiHook *h, H3CombatManager
                 panel.Refresh();
                 return TRUE;
             }
-            if (panel.selectedAction == eAction::BREATH)
+            const ActionRow *base = panel.BaseRow();
+            if (IsSpecialMode(panel.selectedAction) && base && !base->Is(panel.selectedAction, panel.selectedCustom))
             {
-                panel.SelectAction(eAction::NONE, manager);
+                panel.SelectBase(manager);
                 return TRUE;
             }
         }
@@ -930,17 +1338,33 @@ INT __stdcall SwitcherDlgPanel::H3CombatDlg_Procedure(HiHook *h, H3CombatManager
             if (index < static_cast<INT>(panel.rows.size()))
             {
                 if (panel.rows[index].enabled)
-                    panel.SelectAction(panel.rows[index].action, manager);
+                    panel.SelectAction(panel.rows[index].action, panel.rows[index].customId, manager);
                 else
                     panel.ShowRowHint(index);
             }
             return TRUE;
         }
     }
-    if (special && panel.menuOpen && panel.HandleMenuMessage(manager, msg))
+    if (switchable && panel.menuOpen && panel.HandleMenuMessage(manager, msg))
         return TRUE;
-    if (special && panel.selectedAction == eAction::BREATH && panel.HandleBreathMessage(manager, msg))
-        return TRUE;
+    switch (panel.selectedAction)
+    {
+    case eAction::BREATH:
+        if (panel.HandleBreathMessage(manager, msg))
+            return TRUE;
+        break;
+    case eAction::AREA_SHOT:
+        if (panel.HandleAreaMessage(manager, msg))
+            return TRUE;
+        break;
+    case eAction::MAGIC_ARROW:
+    case eAction::CUSTOM:
+        if (panel.HandleErmModeMessage(manager, msg))
+            return TRUE;
+        break;
+    default:
+        break;
+    }
 
     if (msg->IsRightClick() && msg->itemId == BUTTON_ID && panel.actionSwitchButton &&
         panel.actionSwitchButton->IsVisible() && panel.actionSwitchButton->GetRightClickHint())
@@ -954,26 +1378,34 @@ INT __stdcall SwitcherDlgPanel::H3CombatDlg_Procedure(HiHook *h, H3CombatManager
     // Custom callbacks queue clicks during native dialog dispatch. Also handle the
     // original click directly when it reaches the combat procedure first.
     const int buttonId = panel.pendingButton >= 0 ? panel.pendingButton : (msg->IsLeftClick() ? msg->itemId : -1);
+    const BOOL fromAltFlag = panel.pendingFromAlt || (msg->IsLeftClick() && (static_cast<INT>(msg->flags) & 32));
     panel.pendingButton = -1;
-    if (buttonId == BUTTON_ID && special)
+    panel.pendingFromAlt = FALSE;
+    if (buttonId == BUTTON_ID)
     {
-        if (GetTickCount() - altKeyTick < 500)
+        // A mouse click has the mouse on the button and no ALT about it; anything else is the ALT hotkey's click.
+        const bool altClick = fromAltFlag || AltDown() || now - altSeenTick < kAltRepeatMs ||
+                              now - altKeyTick < kAltRepeatMs || !panel.ButtonContains(mouseX, mouseY);
+        if (altClick)
         {
-            // the ALT hotkey's click for a key press already handled above
+            // The ALT hotkey: switch at once (the list never opens for ALT). A press already used is not used again.
+            if (switchable && now - altKeyTick >= kAltRepeatMs)
+                panel.CycleByAlt(manager);
+            return TRUE;
         }
-        else if (AltDown())
-            panel.CycleByAlt(manager); // the ALT hotkey, when the key did not reach this procedure
-        else
+        if (!switchable)
         {
-            panel.OpenMenu(!panel.menuOpen);
-            panel.Refresh();
+            panel.ShowFixedMessage();
+            return TRUE;
         }
+        panel.OpenMenu(!panel.menuOpen);
+        panel.Refresh();
         return TRUE;
     }
     panel.Refresh();
     const INT result = THISCALL_2(INT, h->GetDefaultFunc(), manager, msg);
     // The game has set its cursor and hint for the hex under the mouse; some modes replace them.
-    if (special && msg->IsMouseOver() && instance == &panel && panel.CanInteract(manager))
+    if (msg->IsMouseOver() && instance == &panel && panel.CanInteract(manager))
         panel.AfterMouseOver(manager);
     return result;
 }
@@ -997,7 +1429,10 @@ INT __stdcall SwitcherDlgPanel::H3CombatManager_ProcessAction(HiHook *h, H3Comba
     breath::AfterAction(manager);
     --actionDepth;
     if (instance && instance->dialog == manager->dlg)
+    {
         instance->actionsNeedRefresh = TRUE;
+        instance->passTurnPending = FALSE;
+    }
     return result;
 }
 
@@ -1013,6 +1448,7 @@ _LHF_(SwitcherDlgPanel::H3CombatManager_GetControl)
             instance->menu.item->HideDeactivate();
         aoe::ResetTargeting(P_CombatManager->Get());
         instance->pendingButton = -1;
+        instance->passTurnPending = FALSE;
         altHeld = FALSE;
         // Native control transfer draws the complete bottom panel once afterwards.
         instance->buttonNeedsRedraw = FALSE;
@@ -1082,15 +1518,13 @@ void ActionSwitcher::DetermineStackActions(H3CombatCreature *stack, StackActionO
     options.breath = physical.breath && returned[9] != 0;
 }
 
-const StackActionOptions *ActionSwitcher::GetActiveOptions(const H3CombatCreature *stack) const
+const SwitcherDlgPanel *ActionSwitcher::ActivePanel(const H3CombatCreature *stack) const
 {
     H3CombatManager *manager = P_CombatManager->Get();
-    if (!state || !switcherDlgPanel || !manager || manager->dlg != switcherDlgPanel->dialog ||
-        manager->activeStack != stack || switcherDlgPanel->currentStack != stack ||
-        switcherDlgPanel->checkingAvailability || switcherDlgPanel->checkingMovement ||
-        !switcherDlgPanel->IsEligibleForCurrentPlayer(manager))
+    if (!state || !switcherDlgPanel || !manager || !manager->dlg || manager->dlg != switcherDlgPanel->dialog ||
+        !switcherDlgPanel->IsActiveFor(stack))
         return nullptr;
-    return &switcherDlgPanel->actionOptions;
+    return switcherDlgPanel;
 }
 
 eAction ActionSwitcher::GetActiveAction(const H3CombatCreature *stack) const
@@ -1101,6 +1535,11 @@ eAction ActionSwitcher::GetActiveAction(const H3CombatCreature *stack) const
         !switcherDlgPanel->IsEligibleForCurrentPlayer(manager))
         return eAction::NONE;
     return switcherDlgPanel->GetSelectedAction();
+}
+
+INT ActionSwitcher::GetActiveCustom(const H3CombatCreature *stack) const
+{
+    return GetActiveAction(stack) == eAction::CUSTOM ? switcherDlgPanel->GetSelectedCustom() : 0;
 }
 
 _LHF_(ActionSwitcher::Y_BattleMgr_WOG_HarpyReturn)
@@ -1149,33 +1588,45 @@ INT ActionSwitcher::NativeSpeed(const H3CombatCreature *stack) const
 
 BOOL8 __stdcall ActionSwitcher::Y_CanShoot(HiHook *h, H3CombatCreature *stack, INT target)
 {
-    if (actionDepth)
+    if (actionDepth || !instance)
         return THISCALL_2(BOOL8, h->GetDefaultFunc(), stack, target);
-    const eAction action = instance ? instance->GetActiveAction(stack) : eAction::NONE;
-    const StackActionOptions *options = instance ? instance->GetActiveOptions(stack) : nullptr;
-    if (options && !(action == eAction::AREA_SHOT ? options->areaShot : options->shoot))
-        return FALSE;
-    if (action == eAction::MELEE || action == eAction::MOVE || action == eAction::CAST || action == eAction::RETURN ||
-        action == eAction::NO_RETURN || action == eAction::BREATH)
-        return FALSE;
+    if (const SwitcherDlgPanel *panel = instance->ActivePanel(stack))
+    {
+        // Units that do not attack never shoot; the ERM determination's "no" holds; modes other than shooting
+        // do not shoot.
+        if (panel->noAttack)
+            return FALSE;
+        const eAction action = panel->selectedAction;
+        if (action == eAction::AREA_SHOT ? panel->scriptBlocked.areaShot : panel->scriptBlocked.shoot)
+            return FALSE;
+        if (action == eAction::MELEE || action == eAction::MOVE || action == eAction::CAST ||
+            action == eAction::RETURN || action == eAction::NO_RETURN || action == eAction::BREATH)
+            return FALSE;
+        if ((action == eAction::MAGIC_ARROW || action == eAction::CUSTOM) && (panel->ModeFlags() & modeflag::NO_SHOOT))
+            return FALSE;
+    }
     return THISCALL_2(BOOL8, h->GetDefaultFunc(), stack, target);
 }
 
 BOOL8 __stdcall ActionSwitcher::Y_CanCast(HiHook *h, H3CombatCreature *stack, INT hex)
 {
-    if (actionDepth)
+    if (actionDepth || !instance)
         return THISCALL_2(BOOL8, h->GetDefaultFunc(), stack, hex);
-    const eAction action = instance ? instance->GetActiveAction(stack) : eAction::NONE;
-    if (action != eAction::NONE && action != eAction::CAST)
+    // MOVE while the plugin asks the game about walking; NONE while it asks about anything else.
+    const eAction action = instance->GetActiveAction(stack);
+    const SwitcherDlgPanel *panel = instance->ActivePanel(stack);
+    const bool modeCasts = action == eAction::NONE || action == eAction::CAST ||
+                           ((action == eAction::MAGIC_ARROW || action == eAction::CUSTOM) && panel &&
+                            !(panel->ModeFlags() & modeflag::NO_SPELL));
+    if (!modeCasts)
         return FALSE;
-    const StackActionOptions *options = instance ? instance->GetActiveOptions(stack) : nullptr;
-    if (options && hex >= 0 && hex < 187)
+    if (panel && hex >= 0 && hex < 187)
     {
         H3CombatCreature *target = P_CombatManager->squares[hex].GetCreature();
-        const BOOL allowed = !target || target->numberAlive <= 0                ? options->castHex
-                             : target->GetSide() == stack->GetSide() ? options->castAlly
-                                                                     : options->castEnemy;
-        if (!allowed)
+        const BOOL blocked = !target || target->numberAlive <= 0              ? panel->scriptBlocked.castHex
+                             : target->GetSide() == stack->GetSide() ? panel->scriptBlocked.castAlly
+                                                                     : panel->scriptBlocked.castEnemy;
+        if (blocked)
             return FALSE;
     }
     return THISCALL_2(BOOL8, h->GetDefaultFunc(), stack, hex);
@@ -1184,19 +1635,35 @@ BOOL8 __stdcall ActionSwitcher::Y_CanCast(HiHook *h, H3CombatCreature *stack, IN
 INT __stdcall ActionSwitcher::Y_GetCursorAction(HiHook *h, H3CombatManager *manager, INT hex)
 {
     const int cursor = THISCALL_2(INT, h->GetDefaultFunc(), manager, hex);
-    const eAction action = instance ? instance->GetActiveAction(manager->activeStack) : eAction::NONE;
-    // Breath mode keeps the game's cursor type (the stack stands still, so it is an attack next to it or nothing):
-    // the picture and the hint are set after the game's mouse handling (AfterMouseOver), clicks never reach it.
-    const StackActionOptions *options = instance ? instance->GetActiveOptions(manager->activeStack) : nullptr;
-    if (options && cursor == 7 && !options->melee)
-        return 0;
+    if (!instance)
+        return cursor;
+    const eAction action = instance->GetActiveAction(manager->activeStack);
     // Native cursor values: 1 walk, 2 fly, 3/15 shoot, 7 melee, 20 creature spell.
     // Preserve native reachability, direction, target and command parameters.
+    const bool melee = cursor == 7;
+    const bool shoot = cursor == 3 || cursor == 15;
     const bool movement = cursor == 1 || cursor == 2 || cursor == 22;
+    if (const SwitcherDlgPanel *panel = instance->ActivePanel(manager->activeStack))
+    {
+        // Units that do not attack: no sword and no arrow anywhere on the battlefield.
+        if (panel->noAttack && (melee || shoot))
+            return 0;
+        if (melee && panel->scriptBlocked.melee)
+            return 0;
+        if (action == eAction::MAGIC_ARROW || action == eAction::CUSTOM)
+        {
+            const INT flags = panel->ModeFlags();
+            if ((melee && (flags & modeflag::NO_MELEE)) || (shoot && (flags & modeflag::NO_SHOOT)) ||
+                (cursor == 20 && (flags & modeflag::NO_SPELL)))
+                return 0;
+        }
+    }
+    // Breath mode keeps the game's cursor type (the stack stands still, so it is an attack next to it or nothing):
+    // the picture and the hint are set after the game's mouse handling (AfterMouseOver), clicks never reach it.
     if (action == eAction::MOVE && !movement)
         return 0;
     // Shooting mode keeps the stock shooter behaviour: shoot at enemies and walk to empty hexes.
-    if (action == eAction::SHOOT && cursor != 3 && cursor != 15 && !movement)
+    if (action == eAction::SHOOT && !shoot && !movement)
         return 0;
     if (action == eAction::CAST && cursor != 20)
     {
@@ -1210,8 +1677,9 @@ INT __stdcall ActionSwitcher::Y_GetCursorAction(HiHook *h, H3CombatManager *mana
 
 INT __stdcall ActionSwitcher::Y_GetStackSpeed(HiHook *h, H3CombatCreature *stack)
 {
-    // The breath mode stands still: no movement range, no walking (formerly !!BM:S0 in ERM).
-    if (instance && instance->state && instance->switcherDlgPanel && instance->switcherDlgPanel->IsBreathModeFor(stack))
+    // Stand-still modes (breath in place, area shot, magic arrow...): no movement range, no walking
+    // (formerly !!BM:S0 in ERM).
+    if (instance && instance->state && instance->switcherDlgPanel && instance->switcherDlgPanel->IsStandStillFor(stack))
         return 0;
     return THISCALL_1(INT, h->GetDefaultFunc(), stack);
 }
@@ -1219,10 +1687,18 @@ INT __stdcall ActionSwitcher::Y_GetStackSpeed(HiHook *h, H3CombatCreature *stack
 void __stdcall ActionSwitcher::Y_MouseHint(HiHook *h, H3CombatManager *manager, INT cursor)
 {
     // 0x4923C0 (combat, cursor type) builds the status-bar text for the hex under the mouse (manager->mouseCoord).
-    // The game calls it only when the cursor type changes; the breath mode needs its text on every hex.
-    if (!actionDepth && instance && instance->state && instance->switcherDlgPanel && manager &&
-        instance->switcherDlgPanel->IsBreathModeFor(manager->activeStack))
-        return; // AfterMouseOver writes the breath hint for every hex
+    // The game calls it only when the cursor type changes; the breath mode and modes that keep their own hint
+    // need their text on every hex.
+    if (!actionDepth && instance && instance->state && instance->switcherDlgPanel && manager)
+    {
+        const SwitcherDlgPanel *panel = instance->switcherDlgPanel;
+        if (panel->IsBreathModeFor(manager->activeStack))
+            return; // AfterMouseOver writes the breath hint for every hex
+        if (panel->IsActiveFor(manager->activeStack) &&
+            (panel->selectedAction == eAction::MAGIC_ARROW || panel->selectedAction == eAction::CUSTOM) &&
+            (panel->ModeFlags() & modeflag::KEEP_HINT))
+            return; // ... and the mode's own hint
+    }
     THISCALL_2(void, h->GetDefaultFunc(), manager, cursor);
 }
 

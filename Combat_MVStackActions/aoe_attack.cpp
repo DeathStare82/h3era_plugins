@@ -293,6 +293,7 @@ _LHF_(LoHook_Coords_LichCast)
 
 // Typed AI selection and damage dispatch are in AreaShotTypes.cpp.
 int AreaShotDlg_SelectHex(int hex_ix, bool updateHint = true);
+void ClearHoverShade(H3CombatManager *manager);
 
 // Магоги не задевают иммунных к огню: выстрел.
 _LHF_(LoHook_Magog_FireImmun_Shot)
@@ -327,97 +328,6 @@ void ClearAreaShotHighlights(H3CombatManager *manager = P_CombatManager->Get())
         }
     MemZero(manager->massSpellTarget, sizeof(manager->massSpellTarget));
     AreaShotDlg_LastSelectedHexIx = -1;
-}
-
-// Функция обработки диалога выбора цели площадного выстрела.
-int __fastcall AreaShotDlgMainFunc(H3Msg *msg)
-{
-    if (SwitcherDlgPanel::instance && SwitcherDlgPanel::instance->HandleAreaShotSwitch(msg))
-    {
-        P_CombatManager->action = eCombatAction::CANCEL;
-        msg->command = eMsgCommand::MOUSE_BUTTON;
-        msg->subtype = eMsgSubtype::END_DIALOG;
-        ClearAreaShotHighlights();
-        return 2;
-    }
-
-    // Проигрываем шаг анимации ожидания.
-    THISCALL_1(void, 0x473970, P_CombatManager->Get());
-
-    // Последнее сообщение.
-    H3Msg last_msg;
-
-    // Тип пришедшего сообщения.
-    switch (msg->command)
-    {
-
-    // Нажата клавиша.
-    case 1:
-        if (msg->subtype != 1) // Не ESC - не реагируем
-        {
-            return 1;
-        }
-        P_CombatManager->action = eCombatAction::CANCEL;
-        msg->command = eMsgCommand::MOUSE_BUTTON;
-        msg->subtype = eMsgSubtype::END_DIALOG;
-        ClearAreaShotHighlights();
-        return 2;
-
-    // Изменились координаты курсора.
-    case 4:
-        if (THISCALL_2(H3Msg *, 0x4EC710, *reinterpret_cast<H3InputManager **>(0x699530), &last_msg)->command != 4)
-        {
-            // Текущий гекс.
-            int hex_ix = P_CombatManager->SquareAtCoordinates(msg->subtype - P_CombatManager->dlg->GetX(),
-                                                              msg->itemId - P_CombatManager->dlg->GetY());
-
-            // Гекс изменился - перевыделяем стеки и гексы.
-            if (hex_ix != AreaShotDlg_LastHoveredHexIx)
-            {
-                AreaShotDlg_LastSelectedHexIx = AreaShotDlg_SelectHex(hex_ix);
-            }
-        }
-        return 1;
-        break;
-
-    // Нажата ЛКМ.
-    case 8:
-        // Нет выбранного гекса - нет реакции.
-        if (AreaShotDlg_LastSelectedHexIx == -1)
-        {
-            return 1;
-        }
-        else
-        {
-            // Выбран целевой гекс.
-            P_CombatManager->actionTarget = AreaShotDlg_LastSelectedHexIx;
-            msg->command = eMsgCommand::MOUSE_BUTTON;
-            msg->subtype = eMsgSubtype::END_DIALOG;
-
-            ClearAreaShotHighlights();
-
-            // Завершение диалога.
-            return 2;
-        }
-        break;
-
-    // Нажата ПКМ.
-    case 32:
-        // Не выбрано действие.
-        P_CombatManager->action = eCombatAction::CANCEL;
-        msg->command = eMsgCommand::MOUSE_BUTTON;
-        msg->subtype = eMsgSubtype::END_DIALOG;
-
-        ClearAreaShotHighlights();
-
-        // Завершение диалога.
-        return 2;
-        break;
-
-    default:
-        return 1;
-        break;
-    }
 }
 
 int AreaShotDlg_CanCastAtHex(int hex_ix)
@@ -493,6 +403,28 @@ void ApplyErmHint(int hex, H3CombatCreature *target, bool canShoot, bool halfDam
         Era::SetAssocVarStrValue(ERM_HINT_VAR, "");
 }
 
+// Half damage for a shot at this hex: castle walls (0x4670F0) or range (0x4671E0), as the game's own shooting
+// cursor shows it with the broken arrow. An empty hex is measured with a blank stand-in standing on it, so every
+// mod's hook on 0x4671E0 (no range penalty abilities) still answers for the shooter.
+bool HalfDamageAt(H3CombatManager *manager, H3CombatCreature *shooter, int hex)
+{
+    if (!manager || !shooter || hex < 0 || hex >= 187)
+        return false;
+    if (THISCALL_4(bool, 0x4670F0, manager, shooter, shooter->position, hex))
+        return true;
+    H3CombatCreature *target = manager->squares[hex].GetCreature();
+    if (target && target->numberAlive > 0)
+        return THISCALL_3(bool, 0x4671E0, manager, shooter, target);
+    alignas(8) static BYTE blank[sizeof(H3CombatCreature)];
+    memset(blank, 0, sizeof(blank));
+    H3CombatCreature *standIn = reinterpret_cast<H3CombatCreature *>(blank);
+    standIn->position = hex;
+    standIn->side = 1 - shooter->side;
+    standIn->sideIndex = 20;
+    standIn->type = 0; // the penalty lists look at the shooter's type only
+    return THISCALL_3(bool, 0x4671E0, manager, shooter, standIn);
+}
+
 // Выбора гекса при выборе цели для площадного выстрела.
 int AreaShotDlg_SelectHex(int hex_ix, bool updateHint)
 {
@@ -527,16 +459,10 @@ int AreaShotDlg_SelectHex(int hex_ix, bool updateHint)
 
             //}
 
-            // The area-shot aim cursor (CRCOMBAT.def frame 24, as in HotA) on every hex the shot can go to.
-            // Without that frame: the shooting cursors (broken arrow for half damage).
-            if (CombatCursorHas(CURSOR_AREA_SHOT))
-                P_MouseManager->SetCursor(CURSOR_AREA_SHOT, 2);
-            else if (tar_stack && (THISCALL_4(bool, 0x4670F0, P_CombatManager->Get(), AreaShotDlg_Attacker,
-                                              AreaShotDlg_Attacker->position, hex_ix) ||
-                                   THISCALL_3(bool, 0x4671E0, P_CombatManager->Get(), AreaShotDlg_Attacker, tar_stack)))
-                P_MouseManager->SetCursor(15, 2);
-            else
-                P_MouseManager->SetCursor(3, 2);
+            // The ordinary shooting cursors: the arrow, or the broken arrow when the shot does half damage
+            // (range or castle walls), so the penalty shows before shooting.
+            const bool halfDamage = HalfDamageAt(P_CombatManager->Get(), AreaShotDlg_Attacker, hex_ix);
+            P_MouseManager->SetCursor(halfDamage ? CURSOR_SHOOT_HALF : CURSOR_SHOOT, 2);
 
             // Нет целевого стека (или джагернаут).
             if (!tar_stack) // || (shooterType == 182 || shooterType == 183) && *(_BYTE
@@ -598,10 +524,6 @@ int AreaShotDlg_SelectHex(int hex_ix, bool updateHint)
             }
 
             // Let ERM replace the hint (OnAreaShotHint), then show it.
-            const bool halfDamage =
-                THISCALL_4(bool, 0x4670F0, P_CombatManager->Get(), AreaShotDlg_Attacker, AreaShotDlg_Attacker->position,
-                           hex_ix) ||
-                (tar_stack && THISCALL_3(bool, 0x4671E0, P_CombatManager->Get(), AreaShotDlg_Attacker, tar_stack));
             ApplyErmHint(hex_ix, tar_stack, true, halfDamage);
 
             // Отправляем сообщение в лог.
@@ -756,65 +678,6 @@ int AreaShotDlg_SelectHex(int hex_ix, bool updateHint)
     return res_hex;
 }
 
-// Выбор цели площадного выстрела.
-void AreaShotDlg(H3CombatManager *b_mgr, H3CombatCreature *attacker)
-{
-    // Только для способных к площадному выстрелу существ.
-    if (!attacker->info.fireballAttack)
-    {
-        return;
-    }
-    if (!CanShoot(attacker, 0))
-    {
-        return;
-    }
-
-    // Нет действия.
-    b_mgr->action = eCombatAction::CANCEL;
-    // Нет дополнительной информации.
-    b_mgr->actionParameter = -1;
-    // Нет выбранного гекса.
-    b_mgr->actionTarget = -1;
-    // Нет второго выбранного гекса.
-    b_mgr->actionParameter2 = -1;
-
-    // Запоминаем атакующего.
-    AreaShotDlg_Attacker = attacker;
-
-    // G and the action button enter this same modal picker.
-
-    // Тип действия - стрельба.
-    b_mgr->action = eCombatAction::SHOOT;
-
-    // Получаем координаты мыши.
-    int mouse_x;
-    int mouse_y;
-    H3POINT::GetCursorPosition(mouse_x, mouse_y);
-
-    // Выбранный гекс.
-    int hex_ix = b_mgr->SquareAtCoordinates(mouse_x - b_mgr->dlg->GetX(), mouse_y - b_mgr->dlg->GetY());
-
-    // Сбрасываем выделенный стек.
-    THISCALL_2(void, 0x477740, b_mgr, 0);
-
-    // Выделяем выбранный гекс.
-    AreaShotDlg_LastSelectedHexIx = AreaShotDlg_SelectHex(hex_ix);
-
-    // Вызываем диалог.
-    THISCALL_4(int, 0x602AE0, P_WindowManager->Get(), 0, AreaShotDlgMainFunc, false);
-
-    // Получаем координаты мыши.
-    H3POINT::GetCursorPosition(mouse_x, mouse_y);
-    // Выбранный гекс.
-    hex_ix = b_mgr->SquareAtCoordinates(mouse_x - b_mgr->dlg->GetX(), mouse_y - b_mgr->dlg->GetY());
-
-    // Выделяем стек на выбранном гексе.
-    THISCALL_2(void, 0x477550, b_mgr, hex_ix);
-
-    // Курсор - стрелка.
-    P_MouseManager->SetCursor(6, 2);
-}
-
 bool HasAbility(const H3CombatCreature *stack)
 {
     return areaShotEnabled && stack && stack->numberAlive > 0 && stack->info.fireballAttack &&
@@ -861,45 +724,91 @@ void SetEnabled(bool enabled)
     }
 }
 
-void OpenForActiveStack()
+// ---------------------------------------------------------------------------------------------
+// The area shot mode (no target picker window any more): while the stack's mode is "area shot", the plugin's
+// combat procedure sends the mouse here. On the battlefield the hit area is highlighted and the shooting cursor
+// shows; the bottom bar works as always (the action button and its list, spells, wait, defend...).
+// ---------------------------------------------------------------------------------------------
+namespace
 {
-    H3CombatManager *manager = P_CombatManager->Get();
-    if (!manager || manager->action != eCombatAction::CANCEL || !IsAvailable(manager->activeStack) ||
-        AreaShotDlg_Attacker)
-        return;
-    H3CombatCreature *stack = manager->activeStack;
-    AreaShotDlg_Attacker = stack;
-    const H3Hero *hero = stack->GetOwner();
-    AreaShotDlg_Has_Bow_S = hero && hero->WearsArtifact(eArtifact::BOW_OF_THE_SHARPSHOOTER);
-
-    // Only the modal picker owns this snapshot. Hide movement range like a spell
-    // picker, update the existing background, then restore it before returning.
-    std::array<INT8, 187> movementShade;
-    memcpy(movementShade.data(), manager->accessibleSquares, movementShade.size());
-    ClearHoverShade(manager);
-    memset(manager->accessibleSquares, 0, movementShade.size());
-    // Rebuild from the native terrain/obstacle background once, not from pixels
-    // that already contain movement or creature shadows. Hovering reuses it.
-    manager->doNotDrawShade = FALSE;
-    manager->Refresh();
-
-    AreaShotDlg(manager, stack);
-    const INT targetHex = manager->actionTarget;
-    const bool confirmed = manager->action == eCombatAction::SHOOT && targetHex >= 0 && targetHex < 187;
-    ResetTargeting(manager);
-    memcpy(manager->accessibleSquares, movementShade.data(), movementShade.size());
-    // The outer selector redraws once on cancel; action processing redraws after
-    // confirmation. In both cases the native background starts clean again.
-    manager->doNotDrawShade = FALSE;
-    if (confirmed)
+bool Prepare(H3CombatManager *manager)
+{
+    H3CombatCreature *stack = manager ? manager->activeStack : nullptr;
+    if (!stack || !IsAvailable(stack))
+        return false;
+    if (AreaShotDlg_Attacker != stack)
     {
-        // Send only the native SHOOT command and clicked hex to the other peer.
-        H3CombatCreature *target = manager->squares[targetHex].GetCreature();
-        stack->_f_10 = target ? target->side : -1;
-        stack->_f_14 = target ? target->sideIndex : -1;
-        stack->battlefieldDestination = targetHex;
-        manager->actionParameter = manager->actionParameter2 = -1;
+        ResetTargeting(manager);
+        AreaShotDlg_Attacker = stack;
+        const H3Hero *hero = stack->GetOwner();
+        AreaShotDlg_Has_Bow_S = hero && hero->WearsArtifact(eArtifact::BOW_OF_THE_SHARPSHOOTER);
+        AreaShotDlg_LastSelectedHexIx = -1;
+        AreaShotDlg_LastHoveredHexIx = -2;
     }
+    return true;
+}
+
+// The input queue's next message is another mouse move: skip this one (as the picker did, against lag).
+bool AnotherMoveQueued()
+{
+    H3Msg next;
+    H3Msg *peeked = THISCALL_2(H3Msg *, 0x4EC710, *reinterpret_cast<H3InputManager **>(0x699530), &next);
+    return peeked && peeked->command == eMsgCommand::MOUSE_OVER;
+}
+} // namespace
+
+void Hover(H3CombatManager *manager, INT hex)
+{
+    if (!Prepare(manager))
+        return;
+    if (AreaShotDlg_LastHoveredHexIx == -2)
+        THISCALL_2(void, 0x477740, manager, 0); // the game's own highlight of the stack under the mouse off
+    if (hex == AreaShotDlg_LastHoveredHexIx || AnotherMoveQueued())
+    {
+        // Same hex: the cursor may have been changed on the way (bottom bar and back).
+        if (hex == AreaShotDlg_LastHoveredHexIx)
+            P_MouseManager->SetCursor(AreaShotDlg_LastSelectedHexIx >= 0
+                                          ? (HalfDamageAt(manager, AreaShotDlg_Attacker, hex) ? CURSOR_SHOOT_HALF
+                                                                                              : CURSOR_SHOOT)
+                                          : CURSOR_FORBIDDEN,
+                                      2);
+        return;
+    }
+    AreaShotDlg_LastSelectedHexIx = AreaShotDlg_SelectHex(hex);
+}
+
+void Leave(H3CombatManager *manager)
+{
+    if (!AreaShotDlg_Attacker || AreaShotDlg_LastHoveredHexIx == -2)
+        return;
+    // Hex -1 without a hint: stack outlines and the hover shade off.
+    AreaShotDlg_SelectHex(-1, false);
+    AreaShotDlg_LastHoveredHexIx = -2;
+    AreaShotDlg_LastSelectedHexIx = -1;
+    (void)manager;
+}
+
+bool Fire(H3CombatManager *manager, INT hex)
+{
+    if (!Prepare(manager) || manager->action != eCombatAction::CANCEL)
+        return false;
+    H3CombatCreature *stack = manager->activeStack;
+    if (!AreaShotDlg_CanCastAtHex(hex) || !CanShoot(stack, 0))
+    {
+        AreaShotDlg_LastSelectedHexIx = AreaShotDlg_SelectHex(hex); // the "cannot shoot there" hint again
+        return false;
+    }
+    ResetTargeting(manager);
+    // The native SHOOT command with the clicked hex, also what the other computer of a network battle gets.
+    H3CombatCreature *target = manager->squares[hex].GetCreature();
+    stack->_f_10 = target ? target->side : -1;
+    stack->_f_14 = target ? target->sideIndex : -1;
+    stack->battlefieldDestination = hex;
+    manager->action = eCombatAction::SHOOT;
+    manager->actionTarget = hex;
+    manager->actionParameter = manager->actionParameter2 = -1;
+    manager->doNotDrawShade = FALSE;
+    return true;
 }
 
 //// Тип текущего диалога стека (0 - обычный, 1 - сказочный дракон, 2 - магоги, 3 - личи).
@@ -1127,7 +1036,7 @@ void Install(PatcherInstance *patcher)
     InstallTypes(patcher);
     patcher->WriteLoHook(0x43F8E7, LoHook_Magog_FireImmun_Shot);
 
-    // G and ALT/button selection share SelectAction -> OpenForActiveStack.
+    // G, ALT and the list select the area shot mode; the combat procedure sends the mouse to Hover / Fire.
 
     // Draw projectile impacts at a wall or a battlefield hex.
     patcher->WriteLoHook(0x43F016, Hook_OnShotDrawEnemyPosGet);

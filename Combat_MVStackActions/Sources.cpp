@@ -15,6 +15,15 @@ LPCSTR Text(LPCSTR key, LPCSTR fallback)
     return found && text && text[0] ? text : fallback;
 }
 
+INT JsonInt(LPCSTR key, INT fallback)
+{
+    char fullKey[128];
+    snprintf(fullKey, sizeof(fullKey), "mv_stack_actions.%s", key);
+    bool found = false;
+    const INT value = EraJS::readInt(fullKey, found);
+    return found ? value : fallback;
+}
+
 bool CombatCursorHas(INT frame)
 {
     // CRCOMBAT.def does not change while the game runs: count its frames once.
@@ -127,12 +136,6 @@ constexpr INT SUPREME_ARCHANGEL_TYPE = 150; // WoG
 constexpr INT FAERIE_DRAGON_TYPE = 134;
 constexpr INT SANTA_GREMLIN_TYPE = 173;
 
-INT BaseCharges(INT type)
-{
-    // Creature table: 0x74 bytes per type, spell charges at +0x68 (stack->info is the battle copy).
-    const UINT table = DwordAt(0x6747B0);
-    return table && type >= 0 && type < static_cast<INT>(P_CreatureCount) ? IntAt(table + type * 0x74 + 0x68) : 0;
-}
 } // namespace
 
 INT StackKind(const H3CombatCreature *stack)
@@ -172,18 +175,30 @@ bool CanResurrect(const H3CombatCreature *stack)
     return stack->type == ARCHANGEL_TYPE || stack->type == SUPREME_ARCHANGEL_TYPE;
 }
 
-bool HasCreatureSpell(const H3CombatCreature *stack)
+INT CastSource(const H3CombatCreature *stack)
 {
     if (!stack)
-        return false;
+        return 0;
+    // Combat_MvStackAbility's own setting comes first: it changes the creature spell itself.
     const INT kind = StackKind(stack);
     if (kind == 1 || kind == 2)
-        return true;
+        return 1;
     if (kind == -1)
-        return false;
+        return 0;
+    // Lang json: "cast_units": { "131": "0" } hides the row, "1" always shows it.
+    char key[64];
+    snprintf(key, sizeof(key), "cast_units.%d", stack->type);
+    const INT forced = JsonInt(key, -1);
+    if (forced == 0 || forced == 1)
+        return forced;
+    // The game's own creature spells: the Faerie Dragon's (and WoG's Santa Gremlin's) attack spells, the
+    // Archangel's resurrection. A spell count alone (the mod's Phoenix rebirth...) is not a spell to cast.
     const INT type = stack->type;
-    return type == ARCHANGEL_TYPE || type == SUPREME_ARCHANGEL_TYPE || type == FAERIE_DRAGON_TYPE ||
-           type == SANTA_GREMLIN_TYPE || stack->info.spellCharges > 0 || BaseCharges(type) > 0;
+    if (type == FAERIE_DRAGON_TYPE || type == SANTA_GREMLIN_TYPE || type == ARCHANGEL_TYPE ||
+        type == SUPREME_ARCHANGEL_TYPE)
+        return 1;
+    // Anything else casts only when the game (with the Typhon editor's spells) says it can somewhere.
+    return -1;
 }
 
 INT ErmFunctionId(LPCSTR name)
@@ -196,6 +211,54 @@ void SetErmInt(LPCSTR name, INT value)
 {
     if (Era::SetAssocVarIntValue && name)
         Era::SetAssocVarIntValue(name, value);
+}
+
+bool CallErm(INT functionId, const INT *args, INT count, INT *results)
+{
+    if (functionId <= 0 || !Era::FireErmEvent || !Era::GetArgXVars || !Era::GetRetXVars)
+        return false;
+    Era::TXVars *argVars = Era::GetArgXVars();
+    Era::TXVars *retVars = Era::GetRetXVars();
+    if (!argVars || !retVars)
+        return false;
+    INT *arguments = *argVars;
+    INT *returned = *retVars;
+    INT savedArguments[16], savedReturned[16];
+    memcpy(savedArguments, arguments, sizeof(savedArguments));
+    memcpy(savedReturned, returned, sizeof(savedReturned));
+    memset(arguments, 0, sizeof(savedArguments));
+    for (INT i = 0; i < count && i < 16; ++i)
+        arguments[i] = args[i];
+    memcpy(returned, arguments, sizeof(savedReturned));
+    // ERM commands may use the game's text buffer.
+    char text[512];
+    strncpy(text, h3_TextBuffer, sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    Era::FireErmEvent(functionId);
+    if (results)
+        memcpy(results, returned, 16 * sizeof(INT));
+    memcpy(arguments, savedArguments, sizeof(savedArguments));
+    memcpy(returned, savedReturned, sizeof(savedReturned));
+    strcpy(h3_TextBuffer, text);
+    return true;
+}
+
+std::string ErmString(INT index)
+{
+    // As Combat_MvStackAbility reads them: z1..z1000, the function's z-1..z-10, and ERA's temporary strings
+    // (a ^literal^ in !!FU:P arrives as an index over 1000).
+    constexpr UINT LOCAL_Z = 0xA46D28;   // z-1 .. z-10 of the current ERM function
+    constexpr UINT ERT_STRING = 0x776620; // cdecl (index) -> char*
+    const char *text = nullptr;
+    if (index >= 1 && index <= 1000 && Era::z)
+        text = Era::z[index];
+    else if (index <= -1 && index >= -10)
+        text = reinterpret_cast<const char *>(LOCAL_Z + (-index - 1) * sizeof(Era::TErmZVar));
+    else if (index > 1000)
+        text = CDECL_1(const char *, ERT_STRING, index);
+    if (!text || !text[0] || std::strcmp(text, "STRING NOT FOUND") == 0)
+        return std::string();
+    return std::string(text);
 }
 } // namespace source
 } // namespace switcher

@@ -1,26 +1,94 @@
 ZVSE2
 
-; Combat_MVStackActions - optional ERM control of the rows in the action list.
-; Not needed for the plugin to work. Copy what you need into your own script.
+; Combat_MVStackActions - ERM 예제. 설명은 README_KO.md 의 8장(ERM 설명서)에 있습니다.
+; 필요한 부분만 내 스크립트에 옮겨 쓰세요. 이 파일을 넣지 않아도 플러그인은 동작합니다.
+; 예제는 모두 꺼져 있습니다. 켜려면 그 예제의 줄마다 맨 앞의 별표(*)를 느낌표 하나로 바꾸세요.
+; 한 줄에 명령이 하나씩만 있으니 줄 맨 앞만 바꾸면 됩니다.
+; 150, 160, 200번 유닛 번호와 문구, My_... 함수 이름은 예시입니다. 내 모드의 것으로 바꾸세요.
+;
+; 행동 번호
+;   0 없음   1 근접 공격   2 사격   3 부대 마법   4 이동   5 공격 후 복귀   6 공격 후 머물기
+;   7 범위 사격   8 제자리 브레스   9 마법 화살(매지컬)   10 ERM 행동 (몇 번째인지는 ERM 행동 번호로)
 
-; Register on each new/loaded map.
-!?FU(OnStartOrLoad);
-!!SN:F^Combat_MVStackActions:SetOnBattleStackActionDetermination^/(OnBattleStackActionDetermination);
+; ─────────────────────────────────────────────────────────────────────────────
+; 따라 하기 1: 대마법사(예: 200번) - 부대 마법으로 바꾸면 주문 창, 그냥 닫으면 기본 행동으로
+;   MVA_OnActionChanged 의 x: x1 부대, x2 바뀐 뒤 행동, x3 ERM 행동 번호, x4 왜 바뀌었나, x5 바뀌기 전 행동, x6 바뀌기 전 ERM 행동 번호
+;   x4: 0 차례 시작, 1 플레이어가 바꿈(목록·숫자 키·ALT·G·F·ESC, 같은 줄을 다시 골라도), 2 ERM이 바꿈, 3 플러그인이 자동으로 되돌림
+;   대마법사가 차례를 부대 마법으로 시작한다면 json 에 "cast_default": { "200": "0" } 을 적으세요 (README 8-9).
+*?FU(MVA_OnActionChanged);
+*#VA(stack:x) (action:x) (id:x) (cause:x) (oldAction:x) (oldId:x);
+*!FU&(cause)<>1:E;
+*!FU&(action)<>3:E;
+*!BM(stack):T?y1;
+*!FU&y1<>200:E;
+*!FU(My_ArchmageSpellDialog):P(stack)/?y2;
+*!FU&y2>=0:E;
+*!FU(MVA_ResetStackAction):P(stack)/?y3;
+;   위 다섯째 줄: 내 주문 창 함수. y2 = 고른 주문, 그냥 닫으면 -1.
+;   주문을 골랐으면(y2 >= 0) 부대 마법 상태 그대로 끝, 그냥 닫았으면 기본 행동으로 되돌립니다.
+;   되돌리면 이 트리거가 x4 = 2 로 한 번 더 불리지만 첫 줄에서 끝납니다.
 
-; x1: stack ID 0..41; x2: current owner hero ID, or -1.
-; x3..x10: flags, 0 = disallow, 1 = allow when physically available.
-; Inputs already contain native availability. Leave unchanged to keep it.
-; A disallowed row stays in the list, greyed out.
-!?FU(OnBattleStackActionDetermination);
-!#VA(stackId:x) (heroId:x) (melee:x) (shoot:x) (areaShot:x) (castEnemy:x) (castAlly:x) (castHex:x) (attackReturn:x) (breath:x);
+; ─────────────────────────────────────────────────────────────────────────────
+; 따라 하기 2: G 키로 쓰던 능력(예: 160번 유닛의 돌진)에 버튼 붙이기
+;   AddUnitAction 칸: 유닛 / ERM 행동 번호 / 아이콘(10 = 별) / flags / 목록 이름 / 목록 작은 글 / 하단바 안내문 / 오른쪽 클릭 설명
+;   flags 17 = 제자리(1) + 안내문 유지(16).  flags 표는 README 8-7.
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVA_AddUnitAction):P160/1/10/17/^돌진^/^G: 직선으로 돌진^/^돌진할 칸을 고르세요.^/^{돌진}^;
+;
+;   2-1. 내 G 키 코드 안에 넣을 줄 (버튼도 돌진으로 바꿈, y1 = 1 이면 바뀜)
+*!FU(MVA_SelectStackAction):Px1/10/1/?y1;
+;   2-2. 능력을 실행할지 볼 때 (y2 = 1 이면 돌진 상태)
+*!FU(MVA_IsStackAction):Px1/10/1/?y2;
+;
+;   2-3. 돌진 상태의 전장 클릭을 직접 받기 (x6: 0 게임대로, 1 처리함, 2 처리함 + 차례 끝)
+*?FU(MVA_OnActionClick);
+*#VA(stack:x) (action:x) (id:x) (hex:x) (target:x) (result:x);
+*!FU&(action)<>10:E;
+*!FU&(id)<>1:E;
+*!BM(stack):T?y1;
+*!FU&y1<>160:E;
+*!VRi^My_Charge_Hex^:S(hex);
+*!VR(result):S2;
+;
+;   2-4. 차례마다 쓸 수 있는지 정하기 (0 흐리게, 1 다시 쓸 수 있게). 현재 행동은 바꾸지 않습니다.
+*?FU(MVB_OnTurnStart);
+*!BMx1:T?y1;
+*!FU&y1<>160:E;
+*!FU(MVA_SetStackActionState):Px1/1/0/^돌진 준비 중^;
 
-; Optional examples. Enable a receiver by changing its first character to !.
-; Disable ordinary shots while keeping area targeting independent:
+; ─────────────────────────────────────────────────────────────────────────────
+; 따라 하기 3: 매지컬 마법 화살
+;   매지컬이 걸린 부대는 시간이 충분하면 차례가 마법 화살로 시작합니다. 클릭을 받아 화살은 BG1 에서 쏩니다.
+*?FU(MVA_OnActionClick);
+*#VA(stack:x) (action:x) (id:x) (hex:x) (target:x) (result:x);
+*!FU&(action)<>9:E;
+*!FU&(target)<0:E;
+*!BM(stack):I?y1;
+*!BM(target):I?y2;
+*!FU&y1=y2:E;
+*!VRi^My_MagicArrow_Stack^:S(stack);
+*!VRi^My_MagicArrow_Target^:S(target);
+*!VRi^My_MagicArrow_Ready^:S1;
+*!VR(result):S2;
+;
+*?BG1;
+*!FU&i^My_MagicArrow_Ready^<>1:E;
+*!VRi^My_MagicArrow_Ready^:S0;
+*!FU(My_Magical_MagicArrow):Pi^My_MagicArrow_Stack^/i^My_MagicArrow_Target^;
+;   마지막 줄: 모드의 마법 화살 코드 (AI가 쓰는 것과 같은 함수). 매지컬 시간 줄이기도 그 코드에서.
+;   한 발 비용 알기: MVA_GetMagical 을 P(스택)/?(걸림)/?(남은 시간)/?(한 발 비용)/?(쏠 수 있음) 으로 부릅니다.
+
+; ─────────────────────────────────────────────────────────────────────────────
+; 그 밖의 예
+;   공격 못 하는 유닛 (150번 유닛 전체, 21번 스택 하나)
+*?FU(OnBeforeBattleUniversal);
+*!FU(MVA_SetUnitNoAttack):P150/1;
+*?FU(OnSetupBattleField);
+*!FU(MVA_SetStackNoAttack):P21/1;
+;
+;   기본 줄(근접·사격 …)을 ERM 조건으로 막기: x3~x10 중 0으로 바꾼 줄이 흐려지고 게임에서도 막힘
+*?FU(OnStartOrLoad);
+*!SN:F^Combat_MVStackActions:SetOnBattleStackActionDetermination^/(OnBattleStackActionDetermination);
+*?FU(OnBattleStackActionDetermination);
+*#VA(stackId:x) (heroId:x) (melee:x) (shoot:x) (areaShot:x) (castEnemy:x) (castAlly:x) (castHex:x) (attackReturn:x) (breath:x);
 *!VR(shoot):S0;
-; Keep ally spells, but disable enemy spells and corpse/hex spells:
-*!VR(castEnemy):S0;
-*!VR(castHex):S0;
-; Disable the choice between returning and staying after a melee attack:
-*!VR(attackReturn):S0;
-; Disable the in-place breath attack:
-*!VR(breath):S0;
