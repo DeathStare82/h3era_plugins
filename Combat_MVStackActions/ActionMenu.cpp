@@ -1,9 +1,10 @@
 // The list of action modes: one picture drawn into a pcx16 item above the action button.
 // Background: Data\MvActLst.bmp (8-bit, 256 colours), a 160x160 sheet drawn for this plugin in the manner of the
-// Heroes II panels. Put into the mod's .pac, the game reads it as MvActLst.pcx.
+// Heroes II panels. Put into the mod's .pac, the game reads it as MvActLst.pcx (a loose Data\MvActLst.pcx works too).
 // (leather field, segmented wooden frame, gold studs). It is cut into corners, frame segments and the centre
 // texture, and the panel size is a whole number of segments, so no segment is ever cut.
 #include "pch.h"
+#include <cmath>
 
 namespace switcher
 {
@@ -35,6 +36,8 @@ const RowText &RowTexts(eAction action)
         {"breath", "Breath in place", "Enemies up to 2 hexes away (G)"},
         {"magic_arrow", "Magic arrow", "Magical: shoot a magic arrow"},
         {"custom", "Special ability", ""},
+        {"catapult", "Catapult", "Fire at the castle walls"},
+        {"first_aid", "First aid", "Heal an allied stack"},
     };
     const INT index = static_cast<INT>(action);
     return texts[index >= 0 && index < static_cast<INT>(eAction::COUNT) ? index : 0];
@@ -127,12 +130,44 @@ INT ActionMenu::HeightFor(size_t rows)
     return 2 * FRAME + (inner + SEGMENT - 1) / SEGMENT * SEGMENT;
 }
 
+namespace
+{
+// Whether the game can load a picture: already loaded, a loose file, an ERA PNG replacement, or inside one of the
+// game's LOD / PAC archives (as API_ErmFunctions checks it). PcxPngExists alone only knows PNG replacements.
+bool PictureExists(LPCSTR name)
+{
+    auto *cached = H3ResourceManager::Get()->FindItem(name);
+    if (cached && cached->data.m_item)
+        return true;
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "Data\\%s", name);
+    for (LPCSTR file : {name, static_cast<LPCSTR>(path)})
+    {
+        const DWORD attributes = GetFileAttributesA(file);
+        if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+            return true;
+    }
+    if (Era::PcxPngExists && Era::PcxPngExists(name))
+        return true;
+    const int version = **reinterpret_cast<int **>(0x69928C);
+    if (version < 0 || version > 3)
+        return false;
+    const int count = IntAt(DwordAt(0x55AB9F) + version * 24);
+    int *indexes = *reinterpret_cast<int **>(DwordAt(0x55AB98) + version * 24);
+    const DWORD lods = DwordAt(0x55ABBA) - 4;
+    for (int i = 0; i < count; ++i)
+        if (reinterpret_cast<H3Lod *>(lods + indexes[i] * sizeof(H3Lod))->FindFileInLod(name))
+            return true;
+    return false;
+}
+} // namespace
+
 void ActionMenu::DrawBackground(H3LoadedPcx16 *canvas, INT width, INT h)
 {
     if (!artTried)
     {
         artTried = TRUE;
-        if (!Era::PcxPngExists || Era::PcxPngExists(kPanelArt))
+        if (PictureExists(kPanelArt))
             art = H3LoadedPcx::Load(kPanelArt);
         if (art && (art->width != 2 * FRAME + TILE || art->height != 2 * FRAME + TILE))
         {
@@ -174,7 +209,8 @@ void ActionMenu::DrawBackground(H3LoadedPcx16 *canvas, INT width, INT h)
 }
 
 void ActionMenu::Render(const std::vector<ActionRow> &rows, const ActionRow *current, LPCSTR title,
-                        H3LoadedDef *icons, INT hovered, const H3CombatCreature *stack)
+                        H3LoadedDef *icons, INT hovered, const H3CombatCreature *stack, bool showNext,
+                        INT hoveredOption)
 {
     if (!item)
         return;
@@ -253,15 +289,64 @@ void ActionMenu::Render(const std::vector<ActionRow> &rows, const ActionRow *cur
             canvas->DrawFrame(left, y, right - left, ROW_HEIGHT, 160, 110, 50);
     }
 
+    y += 4;
     if (smallFont)
     {
-        y += 4;
         char footer[160];
         snprintf(footer, sizeof(footer), Text("menu.footer", "1-%d: choose, ALT: next, right-click: about"),
                   static_cast<INT>((std::min)(rows.size(), static_cast<size_t>(9))));
-        canvas->TextDraw(smallFont, footer, left + 2, y, right - left - 4, FOOTER, eTextColor::REGULAR,
+        canvas->TextDraw(smallFont, footer, left + 2, y, right - left - 4, 16, eTextColor::REGULAR,
                          eTextAlignment::MIDDLE_CENTER);
     }
+    // The button picture option: (o) current action  ( ) next action. Kept for every battle (Runtime ini).
+    optionTop = y + 18;
+    optionX[0] = left + 78;
+    optionX[1] = left + 168;
+    optionX[2] = right;
+    if (smallFont)
+        canvas->TextDraw(smallFont, Text("menu.option", "Button shows:"), left + 2, optionTop, 74, 16,
+                         eTextColor::REGULAR, eTextAlignment::MIDDLE_LEFT);
+    for (INT option = 0; option < 2; ++option)
+    {
+        const bool chosen = showNext == (option == 1);
+        const INT cx = optionX[option] + 6;
+        const INT cy = optionTop + 8;
+        // A small round radio button drawn in horizontal spans: ring, and a dot when chosen.
+        const BYTE ring = option == hoveredOption ? 255 : 232;
+        for (INT dy = -5; dy <= 5; ++dy)
+        {
+            const INT outer = static_cast<INT>(std::sqrt(30.25 - dy * dy));
+            const INT inner = dy * dy <= 12 ? static_cast<INT>(std::sqrt(12.96 - dy * dy)) : -1;
+            if (inner < 0)
+                canvas->FillRectangle(cx - outer, cy + dy, 2 * outer + 1, 1, ring, 212, 120);
+            else
+            {
+                canvas->FillRectangle(cx - outer, cy + dy, outer - inner, 1, ring, 212, 120);
+                canvas->FillRectangle(cx + inner + 1, cy + dy, outer - inner, 1, ring, 212, 120);
+            }
+        }
+        if (chosen)
+            for (INT dy = -2; dy <= 2; ++dy)
+            {
+                const INT half = static_cast<INT>(std::sqrt(6.76 - dy * dy));
+                canvas->FillRectangle(cx - half, cy + dy, 2 * half + 1, 1, 255, 255, 0);
+            }
+        if (smallFont)
+            canvas->TextDraw(smallFont,
+                             option == 0 ? Text("menu.option_current", "Current") : Text("menu.option_next", "Next"),
+                             cx + 9, optionTop, optionX[option + 1] - cx - 11, 16,
+                             chosen ? eTextColor::HIGHLIGHT : eTextColor::REGULAR, eTextAlignment::MIDDLE_LEFT);
+    }
+}
+
+INT ActionMenu::OptionAt(INT x, INT y) const
+{
+    if (optionTop < 0 || y < optionTop - 2 || y >= optionTop + 18)
+        return -1;
+    for (INT option = 0; option < 2; ++option)
+        if (x >= optionX[option] - 2 && x < optionX[option + 1] - 4)
+            return option;
+    return -1;
 }
 
 INT ActionMenu::RowAt(INT x, INT y) const

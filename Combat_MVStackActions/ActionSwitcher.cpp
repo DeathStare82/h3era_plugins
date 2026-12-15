@@ -39,11 +39,11 @@ const Fallback &FallbackText(eAction action)
                                  "switch to."},
         {"Melee attack.", "{Melee attack}\n\nAttack in melee instead of shooting or casting a creature spell."},
         {"Shoot.", "{Shoot}\n\nAn ordinary shot at an enemy stack. Ammo and the usual shooting limits apply."},
-        {"Creature spell.",
-         "{Creature spell}\n\nUse the creature's spell or ability. Spells on living targets still allow ordinary "
-         "movement. For corpses within reach, the Move mode walks there without raising them."},
+        {"Creature spell: choose an enemy stack.",
+         "{Creature spell}\n\nCast the creature's spell on an enemy. Spells on allies and raising the dead need no "
+         "mode: in the ordinary modes the spell cursor shows over the ally or the corpse."},
         {"Move.", "{Move}\n\nOnly walk: no attack, no creature spell. A stack that raises the dead walks onto an "
-                  "allied corpse without raising it."},
+                  "allied corpse without raising it (in the other modes it raises it)."},
         {"Attack and return.", "{Attack and return}\n\nReturn to the starting hex after attacking."},
         {"Attack and stay.", "{Attack and stay}\n\nStay next to the target after attacking."},
         {"Area shot: aim at a hex (G: on/off).",
@@ -60,6 +60,8 @@ const Fallback &FallbackText(eAction action)
          "{Magic arrow}\n\nMagical lets the stack shoot a magic arrow instead of its own attack. Each arrow uses "
          "some of Magical's turns: 2 at advanced level and above, 3 below. ESC goes back to the base action."},
         {"Special ability.", "{Special ability}"},
+        {"Catapult: choose the wall to fire at.", "{Catapult}\n\nThe catapult fires at the castle walls."},
+        {"First aid: choose an allied stack to heal.", "{First aid}\n\nThe first aid tent heals an allied stack."},
     };
     const INT index = static_cast<INT>(action);
     return texts[index >= 0 && index < static_cast<INT>(eAction::COUNT) ? index : 0];
@@ -130,9 +132,9 @@ void AddMissingFrames(H3LoadedDef *def)
     {
         const INT frame = def->groups[0]->count;
         const eAction action = static_cast<eAction>(frame / 3);
-        const eAction donor = action == eAction::AREA_SHOT                                      ? eAction::SHOOT
-                              : action == eAction::MAGIC_ARROW || action == eAction::CUSTOM ? eAction::CAST
-                                                                                              : eAction::MELEE;
+        const eAction donor = action == eAction::AREA_SHOT ? eAction::SHOOT
+                              : action >= eAction::MAGIC_ARROW ? eAction::CAST
+                                                               : eAction::MELEE;
         H3DefFrame *source = def->GetGroupFrame(0, static_cast<INT>(donor) * 3 + frame % 3);
         H3DefFrame *copy = H3ObjectAllocator<H3DefFrame>().allocate(1);
         if (!copy)
@@ -384,12 +386,19 @@ void SwitcherDlgPanel::InitNewStackAttackType()
     const auto oldRows = rows.size();
     const eAction oldSelection = selectedAction;
     const INT oldCustom = selectedCustom;
+    // Whether the player is on the stack's default action: when the default changes during the turn (Magical cast
+    // on the stack...), the button follows it.
+    const ActionRow *oldBaseRow = BaseRow();
+    const eAction oldBase = oldBaseRow ? oldBaseRow->action : eAction::NONE;
+    const INT oldBaseCustom = oldBaseRow ? oldBaseRow->customId : 0;
+    const bool wasOnBase = oldBaseRow && oldBaseRow->Is(oldSelection, oldCustom);
     actionsNeedRefresh = FALSE;
     rows.clear();
     actionOptions = StackActionOptions{};
     scriptBlocked = StackActionOptions{};
     noAttack = FALSE;
     castDefault = FALSE;
+    raises = FALSE;
     if (!IsEligibleForCurrentPlayer(manager))
     {
         if (oldSelection == eAction::AREA_SHOT)
@@ -411,8 +420,7 @@ void SwitcherDlgPanel::InitNewStackAttackType()
     currentTurn = manager->turn;
     const INT stackId = stack->Index();
 
-    bool canAct = false, hasShooting = false, hasArea = false, hasSpell = false, raises = false, hasReturn = false,
-         hasBreath = false;
+    bool canAct = false, hasShooting = false, hasArea = false, hasSpell = false, hasReturn = false, hasBreath = false;
     checkingAvailability = TRUE;
     if (stack->numberAlive > 0 && !stack->activeSpellDuration[eSpell::BLIND] &&
         !stack->activeSpellDuration[eSpell::STONE] && !stack->activeSpellDuration[eSpell::PARALYZE])
@@ -423,7 +431,7 @@ void SwitcherDlgPanel::InitNewStackAttackType()
         noAttack = custom::NoAttack(stack);
         hasShooting = !noAttack && stack->info.shooter && stack->type != eCreature::CATAPULT;
         hasArea = !noAttack && aoe::HasAbility(stack);
-        const INT castSource = warMachine ? 0 : source::CastSource(stack);
+        const INT castSource = warMachine ? source::CAST_NONE : source::CastSource(stack);
         raises = !warMachine && source::CanResurrect(stack);
         hasReturn = !noAttack && !warMachine && source::HasStrikeAndReturn(stack);
         hasBreath = !noAttack && breath::HasAbility(stack);
@@ -433,7 +441,7 @@ void SwitcherDlgPanel::InitNewStackAttackType()
         actionOptions.areaShot = hasArea && aoe::IsAvailable(stack);
         actionOptions.attackReturn = hasReturn;
         actionOptions.breath = hasBreath;
-        if (castSource != 0 && stack->info.spellCharges > 0)
+        if (castSource != source::CAST_NONE && stack->info.spellCharges > 0)
         {
             for (int hex = 0; hex < 187; ++hex)
             {
@@ -453,17 +461,19 @@ void SwitcherDlgPanel::InitNewStackAttackType()
                     canCast = TRUE;
             }
         }
-        // A spell the game knows only by trying (the Typhon editor's): once seen, the row stays for the battle,
-        // greyed when there is no target or no cast left.
-        const bool castsNow = actionOptions.castEnemy || actionOptions.castAlly || actionOptions.castHex;
-        if (castsNow && stackId >= 0 && stackId < 42)
-            castSeen[stackId] = true;
-        hasSpell = castSource == 1 ||
-                   (castSource == -1 && (castsNow || (stackId >= 0 && stackId < 42 && castSeen[stackId])));
-        // A caster starts its turns casting while it can (json cast_default: "0" no, "1" yes; resurrection: no).
+        // Only a spell on enemies gets the "creature spell" row. Spells on allies and raising the dead are cast in
+        // the ordinary modes: the spell cursor over the ally / the corpse, as in the game. A spell the game knows
+        // only by trying (the Typhon editor's, Combat_MvStackAbility's): once it could hit an enemy, the row stays
+        // for the battle, greyed when there is no target or no cast left.
+        const bool validStack = stackId >= 0 && stackId < 42;
+        if (castSource == source::CAST_ASK && actionOptions.castEnemy && validStack)
+            castEnemySeen[stackId] = true;
+        hasSpell = castSource == source::CAST_ENEMY ||
+                   (castSource == source::CAST_ASK && validStack && castEnemySeen[stackId]);
+        // A caster starts its turns casting while it can (json cast_default: "0" no, "1" yes).
         char key[48];
         snprintf(key, sizeof(key), "cast_default.%d", stack->type);
-        castDefault = hasSpell && JsonInt(key, raises ? 0 : 1) != 0;
+        castDefault = hasSpell && JsonInt(key, 1) != 0;
     }
     const StackActionOptions physical = actionOptions;
     ActionSwitcher::Get().DetermineStackActions(stack, actionOptions);
@@ -492,7 +502,12 @@ void SwitcherDlgPanel::InitNewStackAttackType()
         rows.push_back(row);
         return rows.back();
     };
-    if (canAct)
+    if (canAct && (stack->type == eCreature::CATAPULT || stack->type == eCreature::FIRST_AID_TENT))
+    {
+        // The catapult and the first aid tent have one thing to do: their own button, fixed.
+        add(stack->type == eCreature::CATAPULT ? eAction::CATAPULT : eAction::FIRST_AID, TRUE, std::string());
+    }
+    else if (canAct)
     {
         // The base attack row first: melee (or return / stay); a unit that cannot attack has "move" instead.
         if (noAttack)
@@ -523,10 +538,9 @@ void SwitcherDlgPanel::InitNewStackAttackType()
         }
         if (hasSpell)
         {
-            const BOOL allowed = actionOptions.castEnemy || actionOptions.castAlly || actionOptions.castHex;
-            const BOOL physicallyAllowed = physical.castEnemy || physical.castAlly || physical.castHex;
+            const BOOL allowed = actionOptions.castEnemy;
+            const BOOL physicallyAllowed = physical.castEnemy;
             LPCSTR why = stack->info.spellCharges <= 0 ? Text("reason.no_charges", "No casts left")
-                         : raises                      ? Text("reason.no_corpse", "No corpse within reach")
                                                        : Text("reason.no_target", "No target");
             add(eAction::CAST, allowed, reasonFor(allowed, physicallyAllowed, why));
         }
@@ -571,11 +585,17 @@ void SwitcherDlgPanel::InitNewStackAttackType()
         menuOpen = FALSE;
         hoveredRow = -1;
         breathHintHex = modeHintHex = -1;
+        blockedAttackHex = noAttackHintHex = -1;
         reportedAction = eAction::NONE;
         reportedCustom = 0;
         lastStandStill = FALSE;
     }
     const ActionRow *row = newTurn ? nullptr : SelectedRow();
+    // Still on the old default and the default changed (Magical cast on the stack during its turn: the magic arrow;
+    // Magical gone: back to the attack): take the new one.
+    const ActionRow *newBase = BaseRow();
+    if (row && wasOnBase && newBase && !newBase->Is(oldBase, oldBaseCustom))
+        row = nullptr;
     if (!row || !row->enabled)
     {
         const ActionRow *base = BaseRow();
@@ -635,7 +655,8 @@ void SwitcherDlgPanel::UpdateMenuLayout()
     {
         menuNeedsRender = FALSE;
         LPCSTR title = currentStack && currentStack->info.nameSingular ? currentStack->info.nameSingular : "";
-        menu.Render(rows, SelectedRow(), title, actionSwitchButton->GetDef(), hoveredRow, currentStack);
+        menu.Render(rows, SelectedRow(), title, actionSwitchButton->GetDef(), hoveredRow, currentStack,
+                    option::ButtonShowsNext(), hoveredOption);
     }
     // Above the bottom bar, right edge on the button's right edge.
     const INT left = actionSwitchButton->GetX() + buttonWidth - ActionMenu::WIDTH;
@@ -661,12 +682,20 @@ void SwitcherDlgPanel::UpdateButtonStates()
     }
     if (!actionSwitchButton)
         return;
-    const ActionRow *row = eligible ? SelectedRow() : nullptr;
+    // The button shows the current action, or (the player's choice in the list, kept for every battle) the action
+    // ALT switches to, as WoG's button did. A stack with one action has that action fixed and greyed.
+    const ActionRow *current = eligible ? SelectedRow() : nullptr;
+    const ActionRow *next = switchable && option::ButtonShowsNext() ? NextAvailableRow() : nullptr;
+    const ActionRow *row = next ? next : current;
     // The texts stay where the button can read them while it lives (rows are rebuilt).
     static char hint[256];
     static char description[1024];
     if (!eligible)
         snprintf(hint, sizeof(hint), "%s", Text("button.hint_idle", "Action button: the action of your stack."));
+    else if (next)
+        snprintf(hint, sizeof(hint),
+                 Text("button.hint_next", "Next action: %s. Click: list of actions, ALT: switch to it."),
+                 RowName(*next, currentStack));
     else
         snprintf(hint, sizeof(hint),
                  switchable ? Text("button.hint", "Current action: %s. Click: list of actions, ALT: next action.")
@@ -674,7 +703,6 @@ void SwitcherDlgPanel::UpdateButtonStates()
                  row ? RowName(*row, currentStack) : Text("row.none.name", "No action"));
     snprintf(description, sizeof(description), "%s", ActionText(row, true, currentStack));
     actionSwitchButton->SetHints(hint, description, FALSE);
-    // The button shows the current action; a stack with one action has that action fixed and greyed.
     SetButtonIcon(actionSwitchButton, row ? row->Icon() : static_cast<INT>(eAction::NONE), !switchable);
     if (!eligible)
     {
@@ -755,6 +783,7 @@ void SwitcherDlgPanel::OpenMenu(const BOOL open)
         return;
     menuOpen = value;
     hoveredRow = -1;
+    hoveredOption = -1;
     menuNeedsRender = TRUE;
     battlefieldNeedsRedraw = TRUE;
     if (value && selectedAction == eAction::AREA_SHOT)
@@ -920,12 +949,14 @@ BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)
     INT x = 0, y = 0;
     const BOOL inside = MenuContains(screenX, screenY, x, y);
     const INT row = inside ? menu.RowAt(x, y) : -1;
+    const INT optionHit = inside && row < 0 ? menu.OptionAt(x, y) : -1;
 
     if (msg->IsMouseOver())
     {
-        if (row != hoveredRow)
+        if (row != hoveredRow || optionHit != hoveredOption)
         {
             hoveredRow = row;
+            hoveredOption = optionHit;
             menuNeedsRender = TRUE;
             UpdateMenuLayout();
             Draw();
@@ -936,6 +967,10 @@ BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)
             return FALSE;
         if (row >= 0)
             ShowRowHint(row);
+        else if (optionHit >= 0)
+            ShowStatus(optionHit == 0
+                           ? Text("menu.option_current_hint", "The button shows the action the stack has now.")
+                           : Text("menu.option_next_hint", "The button shows the action ALT switches to."));
         else
             ShowStatus(Text("menu.status", "Choose the stack's action."));
         P_MouseManager->SetCursor(kCursorArrowFrame, kCursorCombat);
@@ -947,9 +982,13 @@ BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)
     {
         if (!inside)
             return FALSE;
-        if (row >= 0)
+        if (row >= 0 || optionHit >= 0)
         {
-            H3Messagebox::RMB(ActionText(&rows[row], true, currentStack));
+            H3Messagebox::RMB(
+                row >= 0 ? ActionText(&rows[row], true, currentStack)
+                         : Text("menu.option_rmc", "{Button picture}\n\nCurrent: the button shows the action the stack "
+                                                   "has now.\nNext: it shows the action ALT switches to, as in WoG.\n\n"
+                                                   "The choice is kept for every battle."));
             manager->mouseCoord = -1;
             RefreshInput();
         }
@@ -965,6 +1004,19 @@ BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)
                 SelectAction(rows[row].action, rows[row].customId, manager);
             else
                 ShowRowHint(row);
+        }
+        else if (msg->subtype == eMsgSubtype::LBUTTON_DOWN && optionHit >= 0 &&
+                 option::ButtonShowsNext() != (optionHit == 1))
+        {
+            // Saved at once (Runtime\mv_stack_actions.ini); the list stays open, redrawn with the new choice.
+            option::SetButtonShowsNext(optionHit == 1);
+            menuNeedsRender = TRUE;
+            buttonNeedsRedraw = TRUE;
+            UpdateButtonStates();
+            Draw();
+            if (menu.item)
+                menu.item->Refresh();
+            Refresh();
         }
         return TRUE;
     }
@@ -1004,23 +1056,13 @@ BOOL SwitcherDlgPanel::HandleBreathMessage(H3CombatManager *manager, H3Msg *msg)
     return FALSE;
 }
 
-// The area shot mode: the mouse on the battlefield aims (hit area, arrow / broken arrow cursor), a left click
-// shoots. The bottom bar, keys and right-clicks (creature information) stay the game's.
+// The area shot mode: a left click on the battlefield shoots. Mouse moves are the game's first (its text, WoG's
+// !?MM0, the creature under the mouse for right-click information); then AfterMouseOver aims: hit area, arrow /
+// broken arrow cursor, the area shot text. The bottom bar, keys and right-clicks stay the game's.
 BOOL SwitcherDlgPanel::HandleAreaMessage(H3CombatManager *manager, H3Msg *msg)
 {
     const INT hex = HexUnderMouse(manager);
-    const bool onField = OnField(hex);
-    if (msg->IsMouseOver())
-    {
-        if (onField)
-        {
-            aoe::Hover(manager, hex);
-            return TRUE;
-        }
-        aoe::Leave(manager);
-        return FALSE;
-    }
-    if (msg->command != eMsgCommand::MOUSE_BUTTON || msg->itemId < 0 || msg->itemId > 1 || !onField)
+    if (msg->command != eMsgCommand::MOUSE_BUTTON || msg->itemId < 0 || msg->itemId > 1 || !OnField(hex))
         return FALSE;
     // The press shoots; its release is not the game's either. A hex the shot cannot go to: nothing happens.
     if (msg->subtype == eMsgSubtype::LBUTTON_DOWN)
@@ -1114,10 +1156,21 @@ void SwitcherDlgPanel::ShowModeHint(H3CombatManager *manager, H3CombatCreature *
 void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
 {
     H3CombatCreature *stack = manager->activeStack;
+    // The game wrote its text for this hex again (and !?MM0 ran): a mode's own text is written again too.
+    const bool rebuilt = hintRebuilt != FALSE;
+    hintRebuilt = FALSE;
     if (!stack || !manager->dlg)
         return;
     const INT hex = HexUnderMouse(manager);
     const bool onField = OnField(hex);
+    if (selectedAction == eAction::AREA_SHOT)
+    {
+        if (onField)
+            aoe::Hover(manager, hex, rebuilt);
+        else
+            aoe::Leave(manager);
+        return;
+    }
     if (selectedAction == eAction::BREATH)
     {
         if (!onField)
@@ -1127,7 +1180,7 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
         }
         // As the mod's ERM did: its breath cursor (CRCOMBAT.def frame 20) on a target, X elsewhere.
         const bool target = breath::PlanFor(manager, stack, hex).kind != breath::PlanKind::NONE;
-        if (hex != breathHintHex)
+        if (hex != breathHintHex || rebuilt)
         {
             breathHintHex = hex;
             breath::ShowHint(manager, stack, hex);
@@ -1146,16 +1199,40 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
         H3CombatCreature *target = LiveStackAt(manager, hex);
         if (flags & modeflag::AIM_ENEMY)
             SetCombatCursor(target && target->side != stack->side ? CURSOR_SHOOT : CURSOR_FORBIDDEN);
-        if ((flags & modeflag::KEEP_HINT) && hex != modeHintHex)
+        if ((flags & modeflag::KEEP_HINT) && (hex != modeHintHex || rebuilt))
         {
             modeHintHex = hex;
             ShowModeHint(manager, stack, hex, target);
         }
         return;
     }
+    // A unit that cannot attack, the mouse on an enemy it could have hit: the text set in the Lang json
+    // (no_attack.hint_ert: an .ert number, 202291 = z202291; no_attack.hint when there is no such string).
+    if (noAttack)
+    {
+        if (onField && hex == blockedAttackHex)
+        {
+            if (hex != noAttackHintHex || rebuilt)
+            {
+                noAttackHintHex = hex;
+                // Looked up once per number (an .ert file, or ERA).
+                static INT textIndex = -1;
+                static std::string text;
+                const INT index = JsonInt("no_attack.hint_ert", 202291);
+                if (index != textIndex)
+                {
+                    textIndex = index;
+                    text = index > 0 ? source::ErmString(index) : std::string();
+                }
+                ShowStatus(!text.empty() ? text.c_str() : Text("no_attack.hint", "This unit cannot attack."));
+            }
+        }
+        else
+            noAttackHintHex = -1;
+    }
     // Raising a broken war machine (Combat_MvStackAbility's resurrection of war machines): a wrench instead of the
     // resurrection cursor. 0x5A3FD0 gives the body the resurrection would raise there (MSA's choice when it is on).
-    if (onField && manager->moveType == 20 && source::CanResurrect(stack) && CombatCursorHas(CURSOR_REPAIR))
+    if (onField && manager->moveType == 20 && raises && CombatCursorHas(CURSOR_REPAIR))
     {
         H3CombatCreature *body = THISCALL_4(H3CombatCreature *, 0x5A3FD0, manager, stack->side, hex, 1);
         if (body && IsWarMachine(body))
@@ -1427,6 +1504,8 @@ INT __stdcall SwitcherDlgPanel::H3CombatManager_ProcessAction(HiHook *h, H3Comba
     breath::BeforeAction(manager);
     const INT result = THISCALL_3(INT, h->GetDefaultFunc(), manager, msg, argument);
     breath::AfterAction(manager);
+    // An area shot at a hex where nobody was hit: the game draws no fireball / death cloud there, so it is drawn now.
+    aoe::PlayMissingSplash(manager);
     --actionDepth;
     if (instance && instance->dialog == manager->dlg)
     {
@@ -1612,22 +1691,45 @@ BOOL8 __stdcall ActionSwitcher::Y_CanCast(HiHook *h, H3CombatCreature *stack, IN
 {
     if (actionDepth || !instance)
         return THISCALL_2(BOOL8, h->GetDefaultFunc(), stack, hex);
-    // MOVE while the plugin asks the game about walking; NONE while it asks about anything else.
+    // NONE: not the player's stack in its turn, or the plugin asking the game about anything (the game decides).
+    // MOVE without a panel: the plugin asking the game about walking (no casting then).
     const eAction action = instance->GetActiveAction(stack);
     const SwitcherDlgPanel *panel = instance->ActivePanel(stack);
-    const bool modeCasts = action == eAction::NONE || action == eAction::CAST ||
-                           ((action == eAction::MAGIC_ARROW || action == eAction::CUSTOM) && panel &&
-                            !(panel->ModeFlags() & modeflag::NO_SPELL));
-    if (!modeCasts)
+    if (action == eAction::NONE)
+        return THISCALL_2(BOOL8, h->GetDefaultFunc(), stack, hex);
+    if (!panel)
         return FALSE;
-    if (panel && hex >= 0 && hex < 187)
+    H3CombatCreature *target = hex >= 0 && hex < 187 ? P_CombatManager->squares[hex].GetCreature() : nullptr;
+    const bool living = target && target->numberAlive > 0;
+    const bool ally = living && target->GetSide() == stack->GetSide();
+    // What the ERM determination took away stays away in every mode.
+    if (hex >= 0 && hex < 187 &&
+        (!living ? panel->scriptBlocked.castHex : ally ? panel->scriptBlocked.castAlly : panel->scriptBlocked.castEnemy))
+        return FALSE;
+    switch (action)
     {
-        H3CombatCreature *target = P_CombatManager->squares[hex].GetCreature();
-        const BOOL blocked = !target || target->numberAlive <= 0              ? panel->scriptBlocked.castHex
-                             : target->GetSide() == stack->GetSide() ? panel->scriptBlocked.castAlly
-                                                                     : panel->scriptBlocked.castEnemy;
-        if (blocked)
+    case eAction::CAST:
+        break; // the creature spell mode: wherever the game allows
+    case eAction::MAGIC_ARROW:
+    case eAction::CUSTOM:
+        if (panel->ModeFlags() & modeflag::NO_SPELL)
             return FALSE;
+        break;
+    case eAction::AREA_SHOT:
+    case eAction::BREATH:
+        return FALSE;
+    case eAction::MOVE:
+        // The resurrector's "move" row walks onto corpses instead of raising them.
+        if (!panel->noAttack)
+            return FALSE;
+        // fall through: a unit that cannot attack has "move" as its ordinary mode
+    default:
+        // The ordinary modes (attack, shoot, return/stay, catapult, first aid): spells on allies as in the game
+        // (the spell cursor over the ally), the dead and empty hexes for a unit that raises the dead. Spells on
+        // enemies belong to the creature spell row.
+        if (living ? !ally : !panel->raises)
+            return FALSE;
+        break;
     }
     return THISCALL_2(BOOL8, h->GetDefaultFunc(), stack, hex);
 }
@@ -1638,39 +1740,62 @@ INT __stdcall ActionSwitcher::Y_GetCursorAction(HiHook *h, H3CombatManager *mana
     if (!instance)
         return cursor;
     const eAction action = instance->GetActiveAction(manager->activeStack);
-    // Native cursor values: 1 walk, 2 fly, 3/15 shoot, 7 melee, 20 creature spell.
-    // Preserve native reachability, direction, target and command parameters.
+    // Native cursor values: 1 walk, 2 fly, 3/15 shoot, 7 melee, 20 creature spell, 22 move (teleport...).
+    // Only the cursors a mode forbids are taken away; everything else (the hero and his spellbook, creature
+    // information, the catapult's and the tent's cursors...) stays the game's in every mode.
     const bool melee = cursor == 7;
     const bool shoot = cursor == 3 || cursor == 15;
+    const bool spell = cursor == 20;
     const bool movement = cursor == 1 || cursor == 2 || cursor == 22;
-    if (const SwitcherDlgPanel *panel = instance->ActivePanel(manager->activeStack))
+    SwitcherDlgPanel *panel = instance->ActivePanel(manager->activeStack) ? instance->switcherDlgPanel : nullptr;
+    if (panel)
     {
-        // Units that do not attack: no sword and no arrow anywhere on the battlefield.
-        if (panel->noAttack && (melee || shoot))
-            return 0;
+        // Units that do not attack: no sword and no arrow anywhere on the battlefield. Where one was taken away
+        // (an enemy within reach), the status bar says so (AfterMouseOver).
+        if (panel->noAttack)
+        {
+            if (melee || shoot)
+            {
+                panel->blockedAttackHex = hex;
+                return 0;
+            }
+            if (hex == panel->blockedAttackHex)
+                panel->blockedAttackHex = -1;
+        }
         if (melee && panel->scriptBlocked.melee)
             return 0;
         if (action == eAction::MAGIC_ARROW || action == eAction::CUSTOM)
         {
             const INT flags = panel->ModeFlags();
             if ((melee && (flags & modeflag::NO_MELEE)) || (shoot && (flags & modeflag::NO_SHOOT)) ||
-                (cursor == 20 && (flags & modeflag::NO_SPELL)))
+                (spell && (flags & modeflag::NO_SPELL)))
                 return 0;
         }
     }
-    // Breath mode keeps the game's cursor type (the stack stands still, so it is an attack next to it or nothing):
-    // the picture and the hint are set after the game's mouse handling (AfterMouseOver), clicks never reach it.
-    if (action == eAction::MOVE && !movement)
-        return 0;
-    // Shooting mode keeps the stock shooter behaviour: shoot at enemies and walk to empty hexes.
-    if (action == eAction::SHOOT && !shoot && !movement)
-        return 0;
-    if (action == eAction::CAST && cursor != 20)
+    switch (action)
     {
-        // Casting on living creatures does not compete with walking on an empty
-        // hex. Keep the explicit CAST/MOVE choice only for reachable corpse casts.
-        if (!movement || instance->switcherDlgPanel->actionOptions.castHex)
+    case eAction::MOVE:
+        // Only walking: no attack. No spell either for the resurrector's "move" row (it walks onto corpses); a
+        // unit that cannot attack has "move" as its ordinary mode, with its spells on allies (Y_CanCast).
+        if (melee || shoot || (spell && !(panel && panel->noAttack)))
             return 0;
+        break;
+    case eAction::SHOOT:
+        // Shooting mode keeps the stock shooter behaviour: shoot at enemies, walk to empty hexes, spells on allies.
+        if (melee)
+            return 0;
+        break;
+    case eAction::CAST:
+        // The creature spell mode: no attack. Casting on a reachable corpse / empty hex wins over walking there.
+        if (melee || shoot)
+            return 0;
+        if (movement && instance->switcherDlgPanel && instance->switcherDlgPanel->actionOptions.castHex)
+            return 0;
+        break;
+    default:
+        // Breath mode keeps the game's cursor type (the stack stands still, so it is an attack next to it or
+        // nothing): the picture and the hint are set after the game's mouse handling (AfterMouseOver).
+        break;
     }
     return cursor;
 }
@@ -1686,20 +1811,13 @@ INT __stdcall ActionSwitcher::Y_GetStackSpeed(HiHook *h, H3CombatCreature *stack
 
 void __stdcall ActionSwitcher::Y_MouseHint(HiHook *h, H3CombatManager *manager, INT cursor)
 {
-    // 0x4923C0 (combat, cursor type) builds the status-bar text for the hex under the mouse (manager->mouseCoord).
-    // The game calls it only when the cursor type changes; the breath mode and modes that keep their own hint
-    // need their text on every hex.
-    if (!actionDepth && instance && instance->state && instance->switcherDlgPanel && manager)
-    {
-        const SwitcherDlgPanel *panel = instance->switcherDlgPanel;
-        if (panel->IsBreathModeFor(manager->activeStack))
-            return; // AfterMouseOver writes the breath hint for every hex
-        if (panel->IsActiveFor(manager->activeStack) &&
-            (panel->selectedAction == eAction::MAGIC_ARROW || panel->selectedAction == eAction::CUSTOM) &&
-            (panel->ModeFlags() & modeflag::KEEP_HINT))
-            return; // ... and the mode's own hint
-    }
+    // 0x4923C0 (combat, cursor type) writes the status-bar text for the hex under the mouse (manager->mouseCoord),
+    // and WoG's !?MM0 runs inside it: it always runs, in every mode. The game calls it when the hex or the cursor
+    // changes (the sword's direction too); a mode with its own text (breath, area shot, magic arrow...) writes it
+    // again after the game's mouse handling.
     THISCALL_2(void, h->GetDefaultFunc(), manager, cursor);
+    if (instance && instance->switcherDlgPanel)
+        instance->switcherDlgPanel->hintRebuilt = TRUE;
 }
 
 H3CombatBottomPanel *__stdcall ActionSwitcher::Y_CreateBottomPanel(HiHook *h, H3CombatBottomPanel *panel,
@@ -1791,7 +1909,7 @@ void ActionSwitcher::CreatePatches() noexcept
     _PI->WriteHiHook(0x4473E0, THISCALL_, Y_CanCast);
     _PI->WriteHiHook(0x475DC0, THISCALL_, Y_GetCursorAction);
     speedHook = _PI->WriteHiHook(0x4489F0, THISCALL_, Y_GetStackSpeed);
-    _PI->WriteHiHook(0x4923C0, THISCALL_, Y_MouseHint);
+    _PI->WriteHiHook(0x4923C0, THISCALL_, Y_MouseHint); // never blocks the game's text (or !?MM0)
     _PI->WriteLoHook(0x445829, Y_ExecuteMeleeCommand);
     _PI->WriteLoHook(0x75E0E7, Y_BattleMgr_WOG_HarpyReturn);
 

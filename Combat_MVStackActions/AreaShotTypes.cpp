@@ -276,6 +276,7 @@ _LHF_(DispatchAreaDamage)
         return EXEC_DEFAULT;
     // This point follows projectile drawing and the single native ammo decrement.
     c->eax = shooter->type;
+    NoteAreaShot(shooter, type);
 
     if (type == AreaShotType::FIRE)
         c->return_address = 0x43F735;

@@ -3,6 +3,7 @@
 #include "pch.h"
 #include <tlhelp32.h>
 #include <cstring>
+#include <map>
 
 namespace switcher
 {
@@ -178,27 +179,29 @@ bool CanResurrect(const H3CombatCreature *stack)
 INT CastSource(const H3CombatCreature *stack)
 {
     if (!stack)
-        return 0;
-    // Combat_MvStackAbility's own setting comes first: it changes the creature spell itself.
-    const INT kind = StackKind(stack);
-    if (kind == 1 || kind == 2)
-        return 1;
-    if (kind == -1)
-        return 0;
-    // Lang json: "cast_units": { "131": "0" } hides the row, "1" always shows it.
+        return CAST_NONE;
+    // Lang json: "cast_units": { "131": "0" } never gives the spell row, "1" always does.
     char key[64];
     snprintf(key, sizeof(key), "cast_units.%d", stack->type);
     const INT forced = JsonInt(key, -1);
-    if (forced == 0 || forced == 1)
-        return forced;
-    // The game's own creature spells: the Faerie Dragon's (and WoG's Santa Gremlin's) attack spells, the
-    // Archangel's resurrection. A spell count alone (the mod's Phoenix rebirth...) is not a spell to cast.
+    if (forced == 0)
+        return CAST_NONE;
+    if (forced == 1)
+        return CAST_ENEMY;
+    // Raising the dead (Archangels, Combat_MvStackAbility resurrectors) is cast on allies' corpses: no row, the
+    // spell cursor comes in the ordinary modes, as in the game.
+    if (CanResurrect(stack))
+        return CAST_FRIENDLY;
+    const INT kind = StackKind(stack);
+    if (kind == -1)
+        return CAST_NONE;
+    // The Faerie Dragon's (and WoG's Santa Gremlin's) attack spells.
     const INT type = stack->type;
-    if (type == FAERIE_DRAGON_TYPE || type == SANTA_GREMLIN_TYPE || type == ARCHANGEL_TYPE ||
-        type == SUPREME_ARCHANGEL_TYPE)
-        return 1;
-    // Anything else casts only when the game (with the Typhon editor's spells) says it can somewhere.
-    return -1;
+    if (type == FAERIE_DRAGON_TYPE || type == SANTA_GREMLIN_TYPE)
+        return CAST_ENEMY;
+    // Combat_MvStackAbility casters and the Typhon editor's spells: the game says where they can be cast; a stack
+    // gets the row once it can cast on an enemy. A spell count alone (the Phoenix's rebirth...) is no spell.
+    return CAST_ASK;
 }
 
 INT ErmFunctionId(LPCSTR name)
@@ -243,6 +246,97 @@ bool CallErm(INT functionId, const INT *args, INT count, INT *results)
     return true;
 }
 
+namespace
+{
+// "number<TAB>text" lines of the mod's .ert files (as Interface_AdventureInfoPanel reads them): Data\s\*.ert, then
+// Mods\*\Data\s\*.ert. Read once, when the first number is not found otherwise.
+std::map<INT, std::string> ertFileTexts;
+bool ertFilesRead = false;
+
+void ReadErtFile(const std::string &path)
+{
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file)
+        return;
+    char line[4096];
+    while (fgets(line, sizeof(line), file))
+    {
+        char *end = nullptr;
+        const long id = strtol(line, &end, 10);
+        if (end == line || id <= 0)
+            continue;
+        std::string text(end);
+        const size_t first = text.find_first_not_of(" \t\r\n");
+        const size_t last = text.find_last_not_of(" \t\r\n");
+        text = first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
+        if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
+            text = text.substr(1, text.size() - 2);
+        if (!text.empty())
+            ertFileTexts.emplace(static_cast<INT>(id), text); // the first file that has a number keeps it
+    }
+    fclose(file);
+}
+
+void ReadErtFolder(const std::string &folder)
+{
+    WIN32_FIND_DATAA found;
+    HANDLE handle = FindFirstFileA((folder + "*.ert").c_str(), &found);
+    if (handle == INVALID_HANDLE_VALUE)
+        return;
+    do
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            ReadErtFile(folder + found.cFileName);
+    while (FindNextFileA(handle, &found));
+    FindClose(handle);
+}
+
+std::string ErtFromFiles(INT index)
+{
+    if (!ertFilesRead)
+    {
+        ertFilesRead = true;
+        ReadErtFolder("Data\\s\\");
+        WIN32_FIND_DATAA found;
+        HANDLE handle = FindFirstFileA("Mods\\*", &found);
+        if (handle != INVALID_HANDLE_VALUE)
+        {
+            do
+                if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && found.cFileName[0] != '.')
+                    ReadErtFolder(std::string("Mods\\") + found.cFileName + "\\Data\\s\\");
+            while (FindNextFileA(handle, &found));
+            FindClose(handle);
+        }
+    }
+    const auto text = ertFileTexts.find(index);
+    return text != ertFileTexts.end() ? text->second : std::string();
+}
+} // namespace
+
+// An .ert string by its number (z202291 ...): from the mod's .ert files, else the way ERM reads it (ERA copies it
+// into a global named string: !!SN:W^MVA_Ert^/z202291;, and the plugin reads that).
+std::string ErtText(INT index)
+{
+    if (index <= 1000)
+        return std::string();
+    std::string text = ErtFromFiles(index);
+    if (!text.empty())
+        return text;
+    if (Era::ExecErmCmd && Era::GetAssocVarStrValue && Era::SetAssocVarStrValue)
+    {
+        Era::SetAssocVarStrValue("MVA_Ert", "");
+        char command[64];
+        snprintf(command, sizeof(command), "SN:W^MVA_Ert^/z%d;", index);
+        Era::ExecErmCmd(command);
+        Era::era_str value = Era::GetAssocVarStrValue("MVA_Ert");
+        if (value && value[0] && std::strcmp(value, "STRING NOT FOUND") != 0)
+            text = value;
+        if (value && Era::MemFree)
+            Era::MemFree(value);
+        Era::SetAssocVarStrValue("MVA_Ert", "");
+    }
+    return text;
+}
+
 std::string ErmString(INT index)
 {
     // As Combat_MvStackAbility reads them: z1..z1000, the function's z-1..z-10, and ERA's temporary strings
@@ -256,9 +350,44 @@ std::string ErmString(INT index)
         text = reinterpret_cast<const char *>(LOCAL_Z + (-index - 1) * sizeof(Era::TErmZVar));
     else if (index > 1000)
         text = CDECL_1(const char *, ERT_STRING, index);
-    if (!text || !text[0] || std::strcmp(text, "STRING NOT FOUND") == 0)
-        return std::string();
-    return std::string(text);
+    if (text && text[0] && std::strcmp(text, "STRING NOT FOUND") != 0)
+        return std::string(text);
+    if (index > 1000)
+        return ErtText(index);
+    return std::string();
 }
 } // namespace source
+namespace option
+{
+namespace
+{
+constexpr LPCSTR kIni = "Runtime\\mv_stack_actions.ini";
+constexpr LPCSTR kSection = "ActionButton";
+constexpr LPCSTR kKey = "ShowNextAction";
+INT showNext = -1; // -1 not read yet
+} // namespace
+
+bool ButtonShowsNext()
+{
+    if (showNext < 0)
+    {
+        showNext = 0;
+        static char value[1024]; // ERA writes the whole entry: a buffer as large as the game's text buffer
+        value[0] = '\0';
+        if (Era::ReadStrFromIni && Era::ReadStrFromIni(kKey, kSection, kIni, value))
+            showNext = atoi(value) == 1 ? 1 : 0;
+    }
+    return showNext == 1;
+}
+
+void SetButtonShowsNext(bool next)
+{
+    showNext = next ? 1 : 0;
+    if (Era::WriteStrToIni && Era::SaveIni)
+    {
+        Era::WriteStrToIni(kKey, next ? "1" : "0", kSection, kIni);
+        Era::SaveIni(kIni);
+    }
+}
+} // namespace option
 } // namespace switcher

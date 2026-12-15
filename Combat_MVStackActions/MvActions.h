@@ -25,9 +25,14 @@ void InstallTypes(PatcherInstance *patcher);
 bool HasAbility(const H3CombatCreature *stack); // the unit can fire area shots at all (shots left or not)
 bool IsAvailable(const H3CombatCreature *stack); // ... and can shoot now
 // The area shot mode: the battlefield shows the hit area under the mouse, a click shoots there.
-void Hover(H3CombatManager *manager, INT hex); // mouse on a battlefield hex
+void Hover(H3CombatManager *manager, INT hex, bool force); // mouse on a battlefield hex (force: write the text again)
 void Leave(H3CombatManager *manager);           // mouse left the battlefield: highlights off
 bool Fire(H3CombatManager *manager, INT hex);   // sets the shot; false = not a target there
+// The game draws the fireball / death cloud of an area shot only where a creature stands: a shot at an empty hex
+// had no explosion. The shot is noted when its damage starts (NoteAreaShot); if the game drew nothing, the
+// explosion is drawn on the hex when the shot ends (the shot function returns, ProcessAction as a fallback).
+void NoteAreaShot(const H3CombatCreature *shooter, AreaShotType type);
+void PlayMissingSplash(H3CombatManager *manager);
 void ResetTargeting(H3CombatManager *manager);
 void Install(PatcherInstance *patcher);
 void SetEnabled(bool enabled);
@@ -48,6 +53,8 @@ enum class eAction : INT
     BREATH,
     MAGIC_ARROW, // Magical (the mod's spell 32, marked on stacks by spell 37)
     CUSTOM,      // a row added by ERM (MVA_AddUnitAction / MVA_AddStackAction); its id tells which
+    CATAPULT,    // the catapult's turn (Ballistics)
+    FIRST_AID,   // the first aid tent's turn (First Aid)
     COUNT
 };
 
@@ -64,16 +71,21 @@ INT StackKind(const H3CombatCreature *stack);
 INT AreaShotSetting(const H3CombatCreature *stack);
 bool HasStrikeAndReturn(const H3CombatCreature *stack); // the game's / Typhon's harpy ability or the mod's ERM list
 bool CanResurrect(const H3CombatCreature *stack);       // resurrection is this unit's creature spell
-// Where a creature spell row can come from without trying the battlefield: 1 yes (MSA, Faerie Dragon, Santa
-// Gremlin, Archangel, or Lang json cast_units "1"), 0 no (MSA took it away, cast_units "0"),
-// -1 ask the game (a spell given with the Typhon editor answers through the game's own "can cast here" check).
+// What kind of creature spell the stack has. Only spells on enemies get their own row ("creature spell");
+// spells on allies and resurrection are cast in the ordinary modes (the spell cursor over an ally / a corpse).
+constexpr INT CAST_NONE = 0;     // no creature spell
+constexpr INT CAST_ENEMY = 1;    // cast on enemies (Faerie Dragon...): its own "creature spell" row
+constexpr INT CAST_FRIENDLY = 2; // cast on allies / their corpses (Archangel...): no row, cast in the ordinary modes
+constexpr INT CAST_ASK = -1;     // the game says where (Typhon, Combat_MvStackAbility): a row once an enemy is a target
 INT CastSource(const H3CombatCreature *stack);
 INT ErmFunctionId(LPCSTR name);                         // 0 = no ERM script defines !?FU(name)
 void SetErmInt(LPCSTR name, INT value);                 // SN:W^name^ / i^name^
 // Calls !?FU(id) with x1..x(count) = args; results = x1..x16 after it. false: no such function or no ERA.
 bool CallErm(INT functionId, const INT *args, INT count, INT *results);
 // ERM string argument of a plugin function: ^text^, z1..z1000, z-1..z-10 or an ERA temporary string. "" if none.
+// ERT strings (z202291 ...): when the game's table does not have them, from the mod's .ert files, then through ERA.
 std::string ErmString(INT index);
+std::string ErtText(INT index); // an .ert string by number (202291 = z202291), "" if there is none
 } // namespace source
 
 // Frames of the battle cursors (CRCOMBAT.def, cursor type 2) this plugin uses. The Multiverse mod's CRCOMBAT.def has
@@ -89,6 +101,14 @@ void SetCombatCursor(INT frame); // only when CRCOMBAT.def has the frame
 // Text from Lang\mv_stack_actions.json (key without the "mv_stack_actions." prefix), else the English fallback.
 LPCSTR Text(LPCSTR key, LPCSTR fallback);
 INT JsonInt(LPCSTR key, INT fallback); // the same, as a number ("37" -> 37)
+
+// The player's choice in the list: the button shows the current action (default) or the next one (as WoG's did).
+// Kept in Runtime\mv_stack_actions.ini, so it lasts for every battle and game.
+namespace option
+{
+bool ButtonShowsNext();
+void SetButtonShowsNext(bool next);
+} // namespace option
 // ERT-style text with %Y<n> / %Z<n> / %z<n> / %X<n> tokens, as the mod's .ert files have it.
 struct ErtValues
 {
@@ -225,15 +245,16 @@ class ActionMenu
     static constexpr INT WIDTH = 2 * FRAME + 8 * SEGMENT;
     static constexpr INT ROW_HEIGHT = 40;
     static constexpr INT HEADER = 18;
-    static constexpr INT FOOTER = 16;
+    static constexpr INT FOOTER = 36; // key help line + the button picture option (radio buttons)
 
     H3DlgPcx16 *item = nullptr;
     INT height = 0;
     INT contentTop = 0; // first row, in panel coordinates
 
     ~ActionMenu();
+    INT OptionAt(INT x, INT y) const; // panel coordinates -> 0 "current action", 1 "next action", -1 = none
     void Render(const std::vector<ActionRow> &rows, const ActionRow *current, LPCSTR title, H3LoadedDef *icons,
-                INT hovered, const H3CombatCreature *stack);
+                INT hovered, const H3CombatCreature *stack, bool showNext, INT hoveredOption);
     INT RowAt(INT x, INT y) const; // panel coordinates -> row index, -1 = none
     static INT HeightFor(size_t rows);
 
@@ -243,6 +264,8 @@ class ActionMenu
     H3Font *nameFont = nullptr;
     H3Font *smallFont = nullptr;
     size_t rowCount = 0;
+    INT optionTop = -1;   // the radio buttons' line, panel coordinates
+    INT optionX[3] = {};  // left of option 0, option 1, right end
     void DrawBackground(H3LoadedPcx16 *canvas, INT width, INT height);
 };
 
@@ -271,6 +294,10 @@ class SwitcherDlgPanel
     eAction selectedAction = eAction::NONE;
     INT selectedCustom = 0;
     BOOL noAttack = FALSE; // the current stack cannot attack (MVA_SetUnitNoAttack / MVA_SetStackNoAttack)
+    BOOL raises = FALSE;   // the current stack raises the dead (Archangel...): corpses are friendly spell targets
+    INT blockedAttackHex = -1; // hex where an attack cursor was taken away from a unit that cannot attack
+    INT noAttackHintHex = -1; // hex whose "cannot attack" text is on the status bar
+    BOOL hintRebuilt = FALSE; // the game wrote its mouse text again (and !?MM0 ran): the mode's own text goes back
     BOOL menuOpen = FALSE;
     BOOL checkingAvailability = FALSE;
     BOOL checkingMovement = FALSE;
@@ -282,6 +309,7 @@ class SwitcherDlgPanel
     BOOL pendingFromAlt = FALSE;  // the button's callback saw ALT in its message
     INT magicFlags = 0;           // modeflag bits of the magic arrow (Lang json magical.flags)
     INT hoveredRow = -1;
+    INT hoveredOption = -1; // radio button under the mouse in the list
     INT breathHintHex = -1; // hex the breath hint was last written for
     INT modeHintHex = -1;   // hex the magic arrow / ERM mode hint was last written for
     BOOL passTurnPending = FALSE;      // MVA_OnActionClick ended the turn: the stack stands still for that action
@@ -292,7 +320,7 @@ class SwitcherDlgPanel
     BOOL castDefault = FALSE;       // the stack's creature spell is its default action while it can be cast
     BOOL shadingNeedsRegen = FALSE; // a stand-still mode started without SelectAction: movement range to redo
     BOOL lastStandStill = FALSE;
-    bool castSeen[42] = {}; // stacks that have shown a creature spell this battle (Typhon casters keep the row)
+    bool castEnemySeen[42] = {}; // stacks whose creature spell could hit an enemy this battle: they keep the row
 
   public:
     explicit SwitcherDlgPanel(H3CombatBottomPanel *combatBottomPanel);
@@ -377,6 +405,8 @@ class ActionSwitcher : public IGamePatch
     static BOOL8 __stdcall Y_CanCast(HiHook *h, H3CombatCreature *stack, INT hex);
     static INT __stdcall Y_GetCursorAction(HiHook *h, H3CombatManager *manager, INT hex);
     static INT __stdcall Y_GetStackSpeed(HiHook *h, H3CombatCreature *stack);
+    // The game's status-bar text for the hex under the mouse (WoG's !?MM0 runs inside): always the game's; the
+    // modes with their own text write it again afterwards.
     static void __stdcall Y_MouseHint(HiHook *h, H3CombatManager *manager, INT cursor);
     static H3CombatBottomPanel *__stdcall Y_CreateBottomPanel(HiHook *h, H3CombatBottomPanel *panel, H3CombatDlg *dlg,
                                                              INT argument);

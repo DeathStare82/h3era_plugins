@@ -1,6 +1,7 @@
 // dllmain.cpp : Определяет точку входа для приложения DLL.
 #include "pch.h"
 #include <array>
+#include <string>
 
 namespace switcher
 {
@@ -227,9 +228,207 @@ void __stdcall HiHook_Shot_DrawBullet_ToHex(HiHook *h, H3CombatCreature *this_, 
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The explosion of an area shot at a hex where nobody stands. The game draws the fireball / death cloud from its
+// target creature (both drawings start with the coordinate hooks below); with no creature there, it draws nothing.
+// The shot is noted when its damage starts (DispatchAreaDamage); the coordinate hooks note that the game drew it.
+// When the shot function returns without the game's drawing, the same DEF is drawn here, centred on the hex as
+// the hooks place the game's (Combat_MvStackAbility's hex animation steps: 0x493FC0, blitter 0x47BA90, 0x603190).
+// Lang json area_shot_fx: fire / death = DEF names, fire_sound / death_sound = WAV names, delay = ms per frame.
+// ---------------------------------------------------------------------------------------------
+namespace
+{
+struct PendingSplash
+{
+    AreaShotType type = AreaShotType::NONE;
+    INT hex = -1;
+    bool nativeDrawn = false;
+};
+PendingSplash pendingSplash;
+std::string seenSplashDef[2]; // the game's own DEF names (fire, death), as it drew them
+
+constexpr UINT COMBAT_FINISHED = 0x132F8; // the battle is over: nothing is drawn any more
+constexpr UINT COMBAT_VISIBLE = 0x13300;  // 0x493FC0 draws nothing while this is 0
+constexpr UINT BATTLE_RECT = 0x694F68;    // left, top, right, bottom of the battlefield on the screen
+constexpr UINT REDRAW = 0x493FC0;         // (combat, show, recalc, full, delay ms, background, wait)
+constexpr UINT SCREEN_REDRAW = 0x603190;  // (window manager, x, y, w, h)
+constexpr UINT DEF_BLITTER = 0x47BA90;    // spell animations on hexes (as 0x496590 uses it)
+constexpr INT HEX_CENTER_UP = 37;         // the centre of a hex is 37 px above its square's y
+
+void NoteNativeSplash(AreaShotType type, H3LoadedDef *def)
+{
+    pendingSplash.nativeDrawn = true;
+    if (def && (type == AreaShotType::FIRE || type == AreaShotType::DEATH))
+    {
+        LPCSTR name = def->GetName();
+        if (name && name[0])
+            seenSplashDef[type == AreaShotType::DEATH ? 1 : 0] = name;
+    }
+}
+
+bool ReadablePointer(const void *pointer, size_t size)
+{
+    return pointer && !IsBadReadPtr(pointer, size);
+}
+
+std::string SplashDef(AreaShotType type)
+{
+    const bool death = type == AreaShotType::DEATH;
+    // 1. the Lang json; 2. what the game drew earlier in this game; 3. the game's own animation table.
+    LPCSTR configured = ReadTextOrDefault(death ? "mv_stack_actions.area_shot_fx.death"
+                                                : "mv_stack_actions.area_shot_fx.fire",
+                                          "");
+    if (configured && configured[0])
+        return configured;
+    if (!seenSplashDef[death ? 1 : 0].empty())
+        return seenSplashDef[death ? 1 : 0];
+    if (!death)
+    {
+        const H3MagicAnimation *anim = H3MagicAnimation::GetAnim(eSpell::FIREBALL);
+        if (ReadablePointer(anim, sizeof(*anim)) && ReadablePointer(anim->defName, 1))
+            return anim->defName;
+        return std::string();
+    }
+    // The liches' cloud is in the same table, named "Death Cloud".
+    const H3MagicAnimation *table = H3MagicAnimation::Get();
+    for (INT i = 0; i < 83 && ReadablePointer(table + i, sizeof(*table)); ++i)
+    {
+        LPCSTR name = table[i].name;
+        if (!ReadablePointer(name, 1) || !ReadablePointer(table[i].defName, 1))
+            continue;
+        std::string lower(name, strnlen(name, 64));
+        for (char &ch : lower)
+            ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+        if (lower.find("cloud") != std::string::npos)
+            return table[i].defName;
+    }
+    return std::string();
+}
+
+std::string SplashSound(AreaShotType type)
+{
+    const bool death = type == AreaShotType::DEATH;
+    LPCSTR configured = ReadTextOrDefault(death ? "mv_stack_actions.area_shot_fx.death_sound"
+                                                : "mv_stack_actions.area_shot_fx.fire_sound",
+                                          "");
+    if (configured && configured[0])
+        return configured;
+    if (!death)
+    {
+        const H3Spell &fireball = H3Spell::Get()[eSpell::FIREBALL];
+        if (ReadablePointer(fireball.soundName, 1))
+            return fireball.soundName;
+    }
+    return std::string();
+}
+
+bool BattleIsDrawn(H3CombatManager *manager)
+{
+    const BYTE *base = reinterpret_cast<const BYTE *>(manager);
+    return manager && manager->dlg && !*reinterpret_cast<const INT *>(base + COMBAT_FINISHED) &&
+           *reinterpret_cast<const INT *>(base + COMBAT_VISIBLE) && !manager->IsHiddenBattle();
+}
+
+void DrawSplashFrame(H3CombatManager *manager, H3LoadedDef *def, INT frame, INT x, INT y)
+{
+    H3LoadedPcx16 *screen = H3WindowManager::Get()->screenPcx16;
+    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return;
+    const INT originX = manager->dlg->GetX(), originY = manager->dlg->GetY();
+    PUINT8 buffer = screen->buffer;
+    INT width = screen->width, height = screen->height;
+    x += originX;
+    y += originY;
+    // Only the battlefield part of the screen: the blitter clips to it (nothing drawn over HD's panels).
+    const INT *rect = reinterpret_cast<const INT *>(BATTLE_RECT);
+    const INT left = (std::max)(originX + rect[0], 0);
+    const INT top = (std::max)(originY + rect[1], 0);
+    const INT right = (std::min)(originX + rect[2] + 1, static_cast<INT>(screen->width));
+    const INT bottom = (std::min)(originY + rect[3] + 1, static_cast<INT>(screen->height));
+    const INT pixelSize = screen->scanlineSize / screen->width;
+    if ((pixelSize == 2 || pixelSize == 4) && right > left && bottom > top)
+    {
+        buffer += top * screen->scanlineSize + left * pixelSize;
+        width = right - left;
+        height = bottom - top;
+        x -= left;
+        y -= top;
+    }
+    THISCALL_15(void, DEF_BLITTER, def, 0, frame, 0, 0, def->widthDEF, def->heightDEF, buffer, x, y, width, height,
+                screen->scanlineSize, 0, 1);
+}
+
+void ShowBattlefieldRect(H3CombatManager *manager)
+{
+    const INT *rect = reinterpret_cast<const INT *>(BATTLE_RECT);
+    THISCALL_5(void, SCREEN_REDRAW, H3WindowManager::Get(), rect[0] + manager->dlg->GetX(),
+               rect[1] + manager->dlg->GetY(), rect[2] - rect[0] + 1, rect[3] - rect[1] + 1);
+}
+} // namespace
+
+void NoteAreaShot(const H3CombatCreature *shooter, AreaShotType type)
+{
+    pendingSplash = PendingSplash{};
+    if (!shooter || (type != AreaShotType::FIRE && type != AreaShotType::DEATH) || shooter->battlefieldDestination < 0 ||
+        shooter->battlefieldDestination >= 187)
+        return;
+    pendingSplash.type = type;
+    pendingSplash.hex = shooter->battlefieldDestination;
+}
+
+void PlayMissingSplash(H3CombatManager *manager)
+{
+    const PendingSplash splash = pendingSplash;
+    pendingSplash = PendingSplash{};
+    if (splash.type == AreaShotType::NONE || splash.nativeDrawn || !manager || !BattleIsDrawn(manager))
+        return;
+    const std::string name = SplashDef(splash.type);
+    if (name.empty())
+        return;
+    H3LoadedDef *def = H3LoadedDef::Load(name.c_str());
+    if (!def)
+        return;
+    INT frames = 0;
+    if (def->groups && def->groupsCount > 0 && (!def->activeGroups || def->activeGroups[0]) && def->groups[0])
+        frames = def->groups[0]->count;
+    if (frames > 0)
+    {
+        const H3CombatSquare &square = manager->squares[splash.hex];
+        const INT x = square.x - def->widthDEF / 2;
+        const INT y = square.y - def->heightDEF / 2 - HEX_CENTER_UP;
+        const std::string sound = SplashSound(splash.type);
+        if (!sound.empty())
+            H3SoundManager::Get()->PlaySoundAsync(sound.c_str());
+        INT delay = atoi(ReadTextOrDefault("mv_stack_actions.area_shot_fx.delay", "100"));
+        if (delay <= 0)
+            delay = 100;
+        for (INT frame = 0; frame < frames; ++frame)
+        {
+            // The game's own steps (0x4966DD): the battlefield into the screen buffer with the frame's wait (0x493FC0
+            // scales it by the combat speed), the DEF on top, then the battlefield onto the screen.
+            THISCALL_7(void, REDRAW, manager, 0, 0, 0, delay, 1, 1);
+            DrawSplashFrame(manager, def, frame, x, y);
+            ShowBattlefieldRect(manager);
+        }
+        THISCALL_7(void, REDRAW, manager, 1, 0, 0, 0, 1, 0);
+    }
+    def->Dereference();
+}
+
+// The shot function (army::rangeAttack, thiscall shooter, target): the explosion that the game left out comes right
+// after the shot, before the turn goes on.
+INT __stdcall HiHook_RangeAttack(HiHook *h, H3CombatCreature *shooter, H3CombatCreature *target)
+{
+    pendingSplash = PendingSplash{};
+    const INT result = THISCALL_2(INT, h->GetDefaultFunc(), shooter, target);
+    PlayMissingSplash(P_CombatManager->Get());
+    return result;
+}
+
 // Координаты анимации выстрела магога.
 _LHF_(LoHook_Coords_MagogCast)
 {
+    NoteNativeSplash(AreaShotType::FIRE, reinterpret_cast<H3LoadedDef *>(c->ebx));
     if (!areaShotEnabled)
         return EXEC_DEFAULT;
     // Стек.
@@ -262,6 +461,7 @@ _LHF_(LoHook_Coords_MagogCast)
 // Координаты анимации выстрела личей.
 _LHF_(LoHook_Coords_LichCast)
 {
+    NoteNativeSplash(AreaShotType::DEATH, reinterpret_cast<H3LoadedDef *>(c->ebx));
     if (!areaShotEnabled)
         return EXEC_DEFAULT;
     // Стек.
@@ -757,12 +957,16 @@ bool AnotherMoveQueued()
 }
 } // namespace
 
-void Hover(H3CombatManager *manager, INT hex)
+void Hover(H3CombatManager *manager, INT hex, bool force)
 {
     if (!Prepare(manager))
         return;
     if (AreaShotDlg_LastHoveredHexIx == -2)
         THISCALL_2(void, 0x477740, manager, 0); // the game's own highlight of the stack under the mouse off
+    // The game's mouse handling ran first (its text, WoG's !?MM0); when it wrote its text again, the area shot's
+    // text, cursor and highlight are redone for the same hex.
+    if (force && hex == AreaShotDlg_LastHoveredHexIx)
+        AreaShotDlg_LastHoveredHexIx = -1;
     if (hex == AreaShotDlg_LastHoveredHexIx || AnotherMoveQueued())
     {
         // Same hex: the cursor may have been changed on the way (bottom bar and back).
@@ -1027,6 +1231,8 @@ void Install(PatcherInstance *patcher)
     patcher->WriteHiHook(0x43F6FC, CALL_, EXTENDED_, THISCALL_, HiHook_Shot_DrawBullet_ToHex);
     patcher->WriteLoHook(0x43F789, LoHook_Coords_MagogCast);
     patcher->WriteLoHook(0x43FB75, LoHook_Coords_LichCast);
+    // The explosion of a shot at an empty hex (the game draws none there).
+    patcher->WriteHiHook(0x43F620, THISCALL_, HiHook_RangeAttack);
 
     // Keep the return animation when a shot deals no damage.
     patcher->WriteCodePatch(0x43F997, (char *)"0F 8E ~d", 0x43FA05);
