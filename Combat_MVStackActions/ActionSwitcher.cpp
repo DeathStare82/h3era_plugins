@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <map>
 #include <algorithm>
 #include <array>
 
@@ -110,6 +111,63 @@ H3CombatCreature *LiveStackAt(H3CombatManager *manager, INT hex)
         return nullptr;
     H3CombatCreature *stack = manager->squares[hex].GetCreature();
     return stack && stack->numberAlive > 0 ? stack : nullptr;
+}
+
+// The creature name the game shows for so many creatures (one: the singular).
+LPCSTR CreatureName(const H3CombatCreature *stack, INT count)
+{
+    if (!stack)
+        return "";
+    LPCSTR name = count == 1 ? stack->info.nameSingular : stack->info.namePlural;
+    if (!name || !name[0])
+        name = stack->info.nameSingular;
+    return name ? name : "";
+}
+
+// Creatures killed by so much damage (the top creature's lost hit points count).
+INT KillsBy(const H3CombatCreature *target, INT damage)
+{
+    if (!target || damage <= 0)
+        return 0;
+    const INT hp = target->info.hitPoints > 0 ? target->info.hitPoints : 1;
+    return (std::min)(target->numberAlive, (damage + target->healthLost) / hp);
+}
+
+// An .ert text by its number from the Lang json key (looked up once per number: .ert files or ERA), else the
+// json's own text.
+std::string ErtTemplate(LPCSTR ertKey, INT ertDefault, LPCSTR textKey, LPCSTR textDefault)
+{
+    static std::map<INT, std::string> found;
+    const INT index = JsonInt(ertKey, ertDefault);
+    if (index > 0)
+    {
+        auto it = found.find(index);
+        if (it == found.end())
+            it = found.emplace(index, source::ErmString(index)).first;
+        if (!it->second.empty())
+            return it->second;
+    }
+    return Text(textKey, textDefault);
+}
+
+// The magic arrow the Magical lets a stack shoot, as the game's Magic Arrow (15) would hurt this target: the level of
+// the Magical (37), the spell power of the stack's hero, the hero's Sorcery and the target's protections. An
+// estimate for the status bar; !?FU(MVA_OnActionHint) may give the mod's own numbers (x6 damage, x7 kills).
+INT MagicArrowDamage(H3CombatManager *manager, H3CombatCreature *stack, H3CombatCreature *target, INT level)
+{
+    if (!manager || !stack || !target)
+        return 0;
+    const INT spellId = eSpell::MAGIC_ARROW;
+    H3Spell *spell = H3Spell::Get() + spellId;
+    H3Hero *hero = stack->GetOwner();
+    const INT side = stack->side == 1 ? 1 : 0;
+    const INT power = hero ? (std::max)(manager->heroSpellPower[side], 0) : 0;
+    INT damage = spell->GetBaseEffect((std::max)(0, (std::min)(level, 3)), power);
+    if (hero)
+        damage = hero->GetRealSpellDamage(damage, target, spellId, manager->hero[1 - side]);
+    else
+        damage = target->GetProtectiveSpellEffect(damage, spellId);
+    return (std::max)(damage, 0);
 }
 
 // Older icmAltq.def files have fewer icons. Copies of existing frames stand in for any icon a supplied DEF does
@@ -1056,14 +1114,37 @@ BOOL SwitcherDlgPanel::HandleBreathMessage(H3CombatManager *manager, H3Msg *msg)
     return FALSE;
 }
 
-// The area shot mode: a left click on the battlefield shoots. Mouse moves are the game's first (its text, WoG's
-// !?MM0, the creature under the mouse for right-click information); then AfterMouseOver aims: hit area, arrow /
-// broken arrow cursor, the area shot text. The bottom bar, keys and right-clicks stay the game's.
+// The area shot mode. On the battlefield the mouse aims (hit area shading and outlines, arrow / broken arrow
+// cursor, the area shot text and !?FU(OnAreaShotHint)) and a left click shoots. The game's own mouse handling is
+// left out there: it draws its hover shade on every move (0x493A20), which wiped the hit area at once. A right-click
+// on a creature opens its information as the game does (0x468440, the game's battle creature window). The bottom
+// bar, keys and everything off the battlefield stay the game's.
 BOOL SwitcherDlgPanel::HandleAreaMessage(H3CombatManager *manager, H3Msg *msg)
 {
     const INT hex = HexUnderMouse(manager);
-    if (msg->command != eMsgCommand::MOUSE_BUTTON || msg->itemId < 0 || msg->itemId > 1 || !OnField(hex))
+    const bool onField = OnField(hex);
+    if (msg->IsMouseOver())
+    {
+        if (onField)
+        {
+            aoe::Hover(manager, hex, false);
+            return TRUE;
+        }
+        aoe::Leave(manager);
         return FALSE;
+    }
+    if (msg->command != eMsgCommand::MOUSE_BUTTON || msg->itemId < 0 || msg->itemId > 1 || !onField)
+        return FALSE;
+    if (msg->subtype == eMsgSubtype::RBUTTON_DOWN)
+    {
+        H3CombatCreature *creature = LiveStackAt(manager, hex);
+        if (!creature)
+            return FALSE;
+        THISCALL_3(void, 0x468440, manager, creature, 1);
+        // The window closed: the aim on this hex is drawn again at the next move.
+        aoe::Hover(manager, hex, true);
+        return TRUE;
+    }
     // The press shoots; its release is not the game's either. A hex the shot cannot go to: nothing happens.
     if (msg->subtype == eMsgSubtype::LBUTTON_DOWN)
         aoe::Fire(manager, hex);
@@ -1118,39 +1199,69 @@ void SwitcherDlgPanel::ShowModeHint(H3CombatManager *manager, H3CombatCreature *
 {
     std::string text;
     const bool enemy = target && target->side != stack->side;
-    if (selectedAction == eAction::MAGIC_ARROW)
+    const bool magicArrow = selectedAction == eAction::MAGIC_ARROW;
+    const magical::State m = magicArrow ? magical::For(stack) : magical::State{};
+    INT damage = 0, kills = 0;
+    if (magicArrow && enemy)
     {
-        const magical::State m = magical::For(stack);
-        ErtValues v;
-        v.Set("Y1", m.cost);
-        v.Set("Y2", m.duration);
-        v.Set("Z1", target && target->info.nameSingular ? target->info.nameSingular : "");
-        text = FormatErt(enemy ? Text("magical.hint_target", "Magic arrow at %Z1 (uses %Y1 of %Y2 turns of Magical).")
-                               : Text("magical.hint", "Choose an enemy stack for the magic arrow (uses %Y1 of %Y2 "
-                                                      "turns of Magical)."),
-                         v);
+        damage = MagicArrowDamage(manager, stack, target, m.level);
+        kills = KillsBy(target, damage);
     }
-    else if (const ActionRow *row = SelectedRow())
-        text = row->hint;
-    // !?FU(MVA_OnActionHint): x1 stack, x2 action, x3 id of the ERM row, x4 hex, x5 stack on the hex (-1 none).
-    // The script replaces the text with !!SN:W^MVA_Hint^/^text^; (left empty: the text above stays).
+    // !?FU(MVA_OnActionHint): x1 stack, x2 action, x3 id of the ERM row, x4 hex, x5 stack on the hex (-1 none),
+    // x6 / x7 the magic arrow's damage / kills as the plugin reckons them (the script may set its own numbers).
+    // The script replaces the whole text with !!SN:W^MVA_Hint^/^text^; (left empty: the plugin's text).
+    std::string replaced;
     const INT function = source::ErmFunctionId("MVA_OnActionHint");
     if (function > 0 && Era::SetAssocVarStrValue && Era::GetAssocVarStrValue)
     {
         Era::SetAssocVarStrValue("MVA_Hint", "");
-        const INT args[5] = {stack->Index(), static_cast<INT>(selectedAction), GetSelectedCustom(), hex,
-                             target ? target->Index() : -1};
-        source::CallErm(function, args, 5, nullptr);
-        Era::era_str replaced = Era::GetAssocVarStrValue("MVA_Hint");
-        if (replaced && replaced[0])
-            text = replaced;
-        if (replaced && Era::MemFree)
-            Era::MemFree(replaced);
+        const INT args[7] = {stack->Index(), static_cast<INT>(selectedAction), GetSelectedCustom(), hex,
+                             target ? target->Index() : -1, damage, kills};
+        INT results[16] = {};
+        if (source::CallErm(function, args, 7, results) && magicArrow && enemy)
+        {
+            damage = (std::max)(results[5], 0);
+            kills = (std::max)(results[6], 0);
+        }
+        Era::era_str value = Era::GetAssocVarStrValue("MVA_Hint");
+        if (value && value[0])
+            replaced = value;
+        if (value && Era::MemFree)
+            Era::MemFree(value);
         Era::SetAssocVarStrValue("MVA_Hint", "");
     }
+    if (!replaced.empty())
+        text = replaced;
+    else if (magicArrow)
+    {
+        // The mod's .ert text (magical.hint_ert, 202688): %Y20 cost, %Y26 creatures in the target stack, %Z-1 their
+        // name, %Y18 damage, %Y24 kills; the older %Y1 cost, %Y2 Magical left, %Z1 name stay as well.
+        ErtValues v;
+        v.Set("Y1", m.cost);
+        v.Set("Y2", m.duration);
+        v.Set("Y20", m.cost);
+        v.Set("Y21", m.duration);
+        if (target)
+        {
+            v.Set("Z1", CreatureName(target, target->numberAlive));
+            v.Set("Z-1", CreatureName(target, target->numberAlive));
+            v.Set("Y26", target->numberAlive);
+        }
+        v.Set("Y18", damage);
+        v.Set("Y24", kills);
+        text = enemy ? FormatErt(ErtTemplate("magical.hint_ert", 202688, "magical.hint_target",
+                                             "Magic arrow at %Y26 %Z-1 (uses %Y20 of Magical): damage %Y18, kills "
+                                             "%Y24.")
+                                     .c_str(),
+                                 v)
+                     : FormatErt(Text("magical.hint", "Choose an enemy stack for the magic arrow (uses %Y1 of %Y2 "
+                                                      "turns of Magical)."),
+                                 v);
+    }
+    else if (const ActionRow *row = SelectedRow())
+        text = row->hint;
     if (!text.empty())
         ShowStatus(text.c_str());
-    (void)manager;
 }
 
 void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
@@ -1163,14 +1274,9 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
         return;
     const INT hex = HexUnderMouse(manager);
     const bool onField = OnField(hex);
+    // The area shot mode aims in HandleAreaMessage (the game's mouse handling is left out on the battlefield).
     if (selectedAction == eAction::AREA_SHOT)
-    {
-        if (onField)
-            aoe::Hover(manager, hex, rebuilt);
-        else
-            aoe::Leave(manager);
         return;
-    }
     if (selectedAction == eAction::BREATH)
     {
         if (!onField)
@@ -1197,8 +1303,15 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
         }
         const INT flags = ModeFlags();
         H3CombatCreature *target = LiveStackAt(manager, hex);
-        if (flags & modeflag::AIM_ENEMY)
-            SetCombatCursor(target && target->side != stack->side ? CURSOR_SHOOT : CURSOR_FORBIDDEN);
+        const bool enemy = target && target->side != stack->side;
+        if ((flags & modeflag::AIM_ENEMY) && !enemy)
+            SetCombatCursor(CURSOR_FORBIDDEN);
+        else if ((flags & modeflag::AIM_ENEMY) && selectedAction == eAction::MAGIC_ARROW)
+            // The magic hand (the spell cursor, CRSPELL.def frame 0, as !!UN:R5/3/0); json magical.cursor_type /
+            // cursor_frame for another one.
+            P_MouseManager->SetCursor(JsonInt("magical.cursor_frame", 0), JsonInt("magical.cursor_type", 3));
+        else if (flags & modeflag::AIM_ENEMY)
+            SetCombatCursor(CURSOR_SHOOT);
         if ((flags & modeflag::KEEP_HINT) && (hex != modeHintHex || rebuilt))
         {
             modeHintHex = hex;
@@ -1215,29 +1328,77 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
             if (hex != noAttackHintHex || rebuilt)
             {
                 noAttackHintHex = hex;
-                // Looked up once per number (an .ert file, or ERA).
-                static INT textIndex = -1;
-                static std::string text;
-                const INT index = JsonInt("no_attack.hint_ert", 202291);
-                if (index != textIndex)
-                {
-                    textIndex = index;
-                    text = index > 0 ? source::ErmString(index) : std::string();
-                }
-                ShowStatus(!text.empty() ? text.c_str() : Text("no_attack.hint", "This unit cannot attack."));
+                // %Z-3 this stack's name, %Y3 its creatures; %Z-1 / %Y1 the enemy under the mouse.
+                H3CombatCreature *enemy = LiveStackAt(manager, hex);
+                ErtValues v;
+                v.Set("Z-3", CreatureName(stack, stack->numberAlive));
+                v.Set("Y3", stack->numberAlive);
+                v.Set("Z-1", CreatureName(enemy, enemy ? enemy->numberAlive : 0));
+                v.Set("Y1", enemy ? enemy->numberAlive : 0);
+                const std::string format = ErtTemplate("no_attack.hint_ert", 202291, "no_attack.hint",
+                                                       "{~Pink}%Z-3 cannot attack directly.{~}");
+                ShowStatus(FormatErt(format.c_str(), v).c_str());
             }
         }
         else
             noAttackHintHex = -1;
     }
-    // Raising a broken war machine (Combat_MvStackAbility's resurrection of war machines): a wrench instead of the
-    // resurrection cursor. 0x5A3FD0 gives the body the resurrection would raise there (MSA's choice when it is on).
-    if (onField && manager->moveType == 20 && raises && CombatCursorHas(CURSOR_REPAIR))
+    // Raising the dead (the spell cursor of a resurrector in the ordinary modes): the mod's .ert texts, and for a
+    // broken war machine (Combat_MvStackAbility's repair) a wrench instead of the resurrection cursor. 0x5A3FD0 gives
+    // the body the resurrection would raise there (MSA's choice when it is on).
+    if (onField && manager->moveType == 20 && raises)
     {
         H3CombatCreature *body = THISCALL_4(H3CombatCreature *, 0x5A3FD0, manager, stack->side, hex, 1);
-        if (body && IsWarMachine(body))
+        if (body && IsWarMachine(body) && CombatCursorHas(CURSOR_REPAIR))
             SetCombatCursor(CURSOR_REPAIR);
+        if (body && (hex != raiseHintHex || rebuilt))
+        {
+            raiseHintHex = hex;
+            ShowRaiseHint(manager, stack, body);
+        }
+        else if (!body)
+            raiseHintHex = -1;
     }
+    else
+        raiseHintHex = -1;
+}
+
+// The texts of the mod for raising (the Lang json's resurrect_hint: .ert numbers):
+//   202260 living creatures: %Z-2 the body's name, %Y9 hit points brought back, %Y19 creatures brought back
+//   202263 undead and other creatures that are not alive: the same
+//   202211 war machines (repair): %Z-2 the name, %Y8 the hit points the repair can give back at most
+// %Z-1 / %Y7 are the resurrecting stack's name and creatures. Brought back: the stack's healing (creatures x hit points
+// per creature: Combat_MvStackAbility's setting, the Archangels' 100) up to what the body has lost; creatures: as the
+// game (and MSA) count them (0x447050).
+void SwitcherDlgPanel::ShowRaiseHint(H3CombatManager *manager, H3CombatCreature *stack, H3CombatCreature *body)
+{
+    const INT creatures = (std::max)(THISCALL_2(INT, 0x447050, stack, body), 0);
+    const INT64 heal = INT64((std::max)(stack->numberAlive, 0)) * source::ResurrectHitPoints(stack);
+    const INT hp = body->info.hitPoints > 0 ? body->info.hitPoints : 1;
+    const INT start = (std::max)(body->numberAtStart, body->numberAlive);
+    const INT64 now = body->numberAlive > 0 ? INT64(body->numberAlive) * hp - body->healthLost : 0;
+    const INT64 lost = (std::max)(INT64(start) * hp - now, INT64(0));
+    const INT back = static_cast<INT>((std::min)(heal, lost));
+    if (back <= 0 && creatures <= 0)
+        return;
+    const bool machine = IsWarMachine(body);
+    const bool living = body->info.alive != 0;
+    ErtValues v;
+    v.Set("Z-2", CreatureName(body, creatures > 0 ? creatures : 1));
+    v.Set("Y8", back);
+    v.Set("Y9", back);
+    v.Set("Y19", creatures);
+    v.Set("Z-1", CreatureName(stack, stack->numberAlive));
+    v.Set("Y7", stack->numberAlive);
+    const std::string format =
+        machine  ? ErtTemplate("resurrect_hint.repair_ert", 202211, "resurrect_hint.repair",
+                               "Repair %Z-2. ({~Aqua}hit points it can get back: %Y8{~})")
+        : living ? ErtTemplate("resurrect_hint.living_ert", 202260, "resurrect_hint.living",
+                               "Resurrect %Z-2. ({~Aqua}hit points: %Y9, creatures: %Y19{~})")
+                 : ErtTemplate("resurrect_hint.undead_ert", 202263, "resurrect_hint.undead",
+                               "Raise %Z-2. ({~Aqua}hit points: %Y9, creatures: %Y19{~})");
+    ShowStatus(FormatErt(format.c_str(), v).c_str());
+    (void)manager;
 }
 
 void SwitcherDlgPanel::Refresh()
@@ -1504,8 +1665,6 @@ INT __stdcall SwitcherDlgPanel::H3CombatManager_ProcessAction(HiHook *h, H3Comba
     breath::BeforeAction(manager);
     const INT result = THISCALL_3(INT, h->GetDefaultFunc(), manager, msg, argument);
     breath::AfterAction(manager);
-    // An area shot at a hex where nobody was hit: the game draws no fireball / death cloud there, so it is drawn now.
-    aoe::PlayMissingSplash(manager);
     --actionDepth;
     if (instance && instance->dialog == manager->dlg)
     {

@@ -28,11 +28,9 @@ bool IsAvailable(const H3CombatCreature *stack); // ... and can shoot now
 void Hover(H3CombatManager *manager, INT hex, bool force); // mouse on a battlefield hex (force: write the text again)
 void Leave(H3CombatManager *manager);           // mouse left the battlefield: highlights off
 bool Fire(H3CombatManager *manager, INT hex);   // sets the shot; false = not a target there
-// The game draws the fireball / death cloud of an area shot only where a creature stands: a shot at an empty hex
-// had no explosion. The shot is noted when its damage starts (NoteAreaShot); if the game drew nothing, the
-// explosion is drawn on the hex when the shot ends (the shot function returns, ProcessAction as a fallback).
-void NoteAreaShot(const H3CombatCreature *shooter, AreaShotType type);
-void PlayMissingSplash(H3CombatManager *manager);
+// The fireball / death cloud of an area shot at a hex where no creature stands (the game draws none there), drawn
+// when the shot's damage starts (DispatchAreaDamage).
+void PlayEmptyHexSplash(const H3CombatCreature *shooter, AreaShotType type);
 void ResetTargeting(H3CombatManager *manager);
 void Install(PatcherInstance *patcher);
 void SetEnabled(bool enabled);
@@ -70,7 +68,10 @@ INT StackKind(const H3CombatCreature *stack);
 // Area shot set by MSA for this stack: -1 not set there (or no MSA), 0 one target, 1 fire, 2 death cloud, 3 physical.
 INT AreaShotSetting(const H3CombatCreature *stack);
 bool HasStrikeAndReturn(const H3CombatCreature *stack); // the game's / Typhon's harpy ability or the mod's ERM list
-bool CanResurrect(const H3CombatCreature *stack);       // resurrection is this unit's creature spell
+bool CanResurrect(const H3CombatCreature *stack);
+// Hit points a resurrecting stack brings back per creature: Combat_MvStackAbility's setting (MSA_QueryStack 3, or
+// !!FU(MSA_GetStackResurrector) x4), else the Archangels' 100.
+INT ResurrectHitPoints(const H3CombatCreature *stack);       // resurrection is this unit's creature spell
 // What kind of creature spell the stack has. Only spells on enemies get their own row ("creature spell");
 // spells on allies and resurrection are cast in the ordinary modes (the spell cursor over an ally / a corpse).
 constexpr INT CAST_NONE = 0;     // no creature spell
@@ -297,6 +298,7 @@ class SwitcherDlgPanel
     BOOL raises = FALSE;   // the current stack raises the dead (Archangel...): corpses are friendly spell targets
     INT blockedAttackHex = -1; // hex where an attack cursor was taken away from a unit that cannot attack
     INT noAttackHintHex = -1; // hex whose "cannot attack" text is on the status bar
+    INT raiseHintHex = -1;    // hex whose resurrection text is on the status bar
     BOOL hintRebuilt = FALSE; // the game wrote its mouse text again (and !?MM0 ran): the mode's own text goes back
     BOOL menuOpen = FALSE;
     BOOL checkingAvailability = FALSE;
@@ -376,6 +378,7 @@ class SwitcherDlgPanel
     BOOL HandleErmModeMessage(H3CombatManager *manager, H3Msg *msg);
     void AfterMouseOver(H3CombatManager *manager);
     void ShowModeHint(H3CombatManager *manager, H3CombatCreature *stack, INT hex, H3CombatCreature *target);
+    void ShowRaiseHint(H3CombatManager *manager, H3CombatCreature *stack, H3CombatCreature *body);
 
     static INT __fastcall SwitchPanelButtonProcedure(H3Msg *msg);
     static void __stdcall H3CombatDlg_DrawBattlefield(HiHook *h, H3CombatDlg *dlg, BOOL redraw);

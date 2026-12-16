@@ -230,22 +230,17 @@ void __stdcall HiHook_Shot_DrawBullet_ToHex(HiHook *h, H3CombatCreature *this_, 
 
 // ---------------------------------------------------------------------------------------------
 // The explosion of an area shot at a hex where nobody stands. The game draws the fireball / death cloud from its
-// target creature (both drawings start with the coordinate hooks below); with no creature there, it draws nothing.
-// The shot is noted when its damage starts (DispatchAreaDamage); the coordinate hooks note that the game drew it.
-// When the shot function returns without the game's drawing, the same DEF is drawn here, centred on the hex as
-// the hooks place the game's (Combat_MvStackAbility's hex animation steps: 0x493FC0, blitter 0x47BA90, 0x603190).
-// Lang json area_shot_fx: fire / death = DEF names, fire_sound / death_sound = WAV names, delay = ms per frame.
+// target creature and then once more on every stack it hurt (army::rangeAttack: the effect loop, then PowEffect on
+// the stacks hit); a shot at an empty hex that hurts nobody showed no explosion at all. So when the shot's centre
+// hex has no living creature, the explosion is drawn here, on that hex, when the shot's damage starts
+// (DispatchAreaDamage, after the missile has flown): the spell effect of Fireball (21) or Death Cloud (76) as the
+// game's shot uses it, with its sound, by Combat_MvStackAbility's hex animation steps (0x493FC0, blitter 0x47BA90,
+// 0x603190). Lang json area_shot_fx: fire / death = DEF names, fire_sound / death_sound = WAV names,
+// delay = ms per frame, empty_hex = "0" to turn it off.
 // ---------------------------------------------------------------------------------------------
 namespace
 {
-struct PendingSplash
-{
-    AreaShotType type = AreaShotType::NONE;
-    INT hex = -1;
-    bool nativeDrawn = false;
-};
-PendingSplash pendingSplash;
-std::string seenSplashDef[2]; // the game's own DEF names (fire, death), as it drew them
+std::string seenSplashDef[2]; // the game's own DEF names (fire, death), as it loaded them for its shots
 
 constexpr UINT COMBAT_FINISHED = 0x132F8; // the battle is over: nothing is drawn any more
 constexpr UINT COMBAT_VISIBLE = 0x13300;  // 0x493FC0 draws nothing while this is 0
@@ -257,7 +252,6 @@ constexpr INT HEX_CENTER_UP = 37;         // the centre of a hex is 37 px above 
 
 void NoteNativeSplash(AreaShotType type, H3LoadedDef *def)
 {
-    pendingSplash.nativeDrawn = true;
     if (def && (type == AreaShotType::FIRE || type == AreaShotType::DEATH))
     {
         LPCSTR name = def->GetName();
@@ -271,38 +265,26 @@ bool ReadablePointer(const void *pointer, size_t size)
     return pointer && !IsBadReadPtr(pointer, size);
 }
 
+// The spell whose effect the game's shot plays (army::rangeAttack): Fireball for the Magogs, Death Cloud (76) for
+// the Liches.
+INT SplashSpell(AreaShotType type)
+{
+    return type == AreaShotType::DEATH ? eSpell::DEATH_CLOUD : eSpell::FIREBALL;
+}
+
 std::string SplashDef(AreaShotType type)
 {
     const bool death = type == AreaShotType::DEATH;
-    // 1. the Lang json; 2. what the game drew earlier in this game; 3. the game's own animation table.
+    // 1. the Lang json; 2. the game's own table (the spell's effect); 3. what the game loaded for an earlier shot.
     LPCSTR configured = ReadTextOrDefault(death ? "mv_stack_actions.area_shot_fx.death"
                                                 : "mv_stack_actions.area_shot_fx.fire",
                                           "");
     if (configured && configured[0])
         return configured;
-    if (!seenSplashDef[death ? 1 : 0].empty())
-        return seenSplashDef[death ? 1 : 0];
-    if (!death)
-    {
-        const H3MagicAnimation *anim = H3MagicAnimation::GetAnim(eSpell::FIREBALL);
-        if (ReadablePointer(anim, sizeof(*anim)) && ReadablePointer(anim->defName, 1))
-            return anim->defName;
-        return std::string();
-    }
-    // The liches' cloud is in the same table, named "Death Cloud".
-    const H3MagicAnimation *table = H3MagicAnimation::Get();
-    for (INT i = 0; i < 83 && ReadablePointer(table + i, sizeof(*table)); ++i)
-    {
-        LPCSTR name = table[i].name;
-        if (!ReadablePointer(name, 1) || !ReadablePointer(table[i].defName, 1))
-            continue;
-        std::string lower(name, strnlen(name, 64));
-        for (char &ch : lower)
-            ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
-        if (lower.find("cloud") != std::string::npos)
-            return table[i].defName;
-    }
-    return std::string();
+    const H3MagicAnimation *anim = H3MagicAnimation::GetAnim(SplashSpell(type));
+    if (ReadablePointer(anim, sizeof(*anim)) && ReadablePointer(anim->defName, 1) && anim->defName[0])
+        return anim->defName;
+    return seenSplashDef[death ? 1 : 0];
 }
 
 std::string SplashSound(AreaShotType type)
@@ -313,12 +295,9 @@ std::string SplashSound(AreaShotType type)
                                           "");
     if (configured && configured[0])
         return configured;
-    if (!death)
-    {
-        const H3Spell &fireball = H3Spell::Get()[eSpell::FIREBALL];
-        if (ReadablePointer(fireball.soundName, 1))
-            return fireball.soundName;
-    }
+    const H3Spell *spell = H3Spell::Get() + SplashSpell(type);
+    if (ReadablePointer(spell, sizeof(*spell)) && ReadablePointer(spell->soundName, 1))
+        return spell->soundName;
     return std::string();
 }
 
@@ -366,23 +345,11 @@ void ShowBattlefieldRect(H3CombatManager *manager)
 }
 } // namespace
 
-void NoteAreaShot(const H3CombatCreature *shooter, AreaShotType type)
+void PlaySplash(H3CombatManager *manager, AreaShotType type, INT hex)
 {
-    pendingSplash = PendingSplash{};
-    if (!shooter || (type != AreaShotType::FIRE && type != AreaShotType::DEATH) || shooter->battlefieldDestination < 0 ||
-        shooter->battlefieldDestination >= 187)
+    if (!manager || hex < 0 || hex >= 187 || !BattleIsDrawn(manager))
         return;
-    pendingSplash.type = type;
-    pendingSplash.hex = shooter->battlefieldDestination;
-}
-
-void PlayMissingSplash(H3CombatManager *manager)
-{
-    const PendingSplash splash = pendingSplash;
-    pendingSplash = PendingSplash{};
-    if (splash.type == AreaShotType::NONE || splash.nativeDrawn || !manager || !BattleIsDrawn(manager))
-        return;
-    const std::string name = SplashDef(splash.type);
+    const std::string name = SplashDef(type);
     if (name.empty())
         return;
     H3LoadedDef *def = H3LoadedDef::Load(name.c_str());
@@ -393,10 +360,10 @@ void PlayMissingSplash(H3CombatManager *manager)
         frames = def->groups[0]->count;
     if (frames > 0)
     {
-        const H3CombatSquare &square = manager->squares[splash.hex];
+        const H3CombatSquare &square = manager->squares[hex];
         const INT x = square.x - def->widthDEF / 2;
         const INT y = square.y - def->heightDEF / 2 - HEX_CENTER_UP;
-        const std::string sound = SplashSound(splash.type);
+        const std::string sound = SplashSound(type);
         if (!sound.empty())
             H3SoundManager::Get()->PlaySoundAsync(sound.c_str());
         INT delay = atoi(ReadTextOrDefault("mv_stack_actions.area_shot_fx.delay", "100"));
@@ -415,14 +382,19 @@ void PlayMissingSplash(H3CombatManager *manager)
     def->Dereference();
 }
 
-// The shot function (army::rangeAttack, thiscall shooter, target): the explosion that the game left out comes right
-// after the shot, before the turn goes on.
-INT __stdcall HiHook_RangeAttack(HiHook *h, H3CombatCreature *shooter, H3CombatCreature *target)
+void PlayEmptyHexSplash(const H3CombatCreature *shooter, AreaShotType type)
 {
-    pendingSplash = PendingSplash{};
-    const INT result = THISCALL_2(INT, h->GetDefaultFunc(), shooter, target);
-    PlayMissingSplash(P_CombatManager->Get());
-    return result;
+    if (!shooter || (type != AreaShotType::FIRE && type != AreaShotType::DEATH))
+        return;
+    const INT hex = shooter->battlefieldDestination;
+    H3CombatManager *manager = P_CombatManager->Get();
+    if (!manager || hex < 0 || hex >= 187 || !atoi(ReadTextOrDefault("mv_stack_actions.area_shot_fx.empty_hex", "1")))
+        return;
+    // A living creature at the centre: the game draws the explosion on it (and on every stack it hurts).
+    const H3CombatCreature *center = manager->squares[hex].GetCreature();
+    if (center && center->numberAlive > 0)
+        return;
+    PlaySplash(manager, type, hex);
 }
 
 // Координаты анимации выстрела магога.
@@ -1231,8 +1203,6 @@ void Install(PatcherInstance *patcher)
     patcher->WriteHiHook(0x43F6FC, CALL_, EXTENDED_, THISCALL_, HiHook_Shot_DrawBullet_ToHex);
     patcher->WriteLoHook(0x43F789, LoHook_Coords_MagogCast);
     patcher->WriteLoHook(0x43FB75, LoHook_Coords_LichCast);
-    // The explosion of a shot at an empty hex (the game draws none there).
-    patcher->WriteHiHook(0x43F620, THISCALL_, HiHook_RangeAttack);
 
     // Keep the return animation when a shot deals no damage.
     patcher->WriteCodePatch(0x43F997, (char *)"0F 8E ~d", 0x43FA05);

@@ -127,18 +127,30 @@
         "2": "2",
         "3": "2"
       },
-      "flags": "63",
+      "flags": "15",
+      "hint_ert": "202688",
+      "cursor_type": "3",
+      "cursor_frame": "0",
       "hint": "마법 화살을 쏠 적 부대를 고르세요. (매지컬 %Y1 소모 · %Y2 남음)",
-      "hint_target": "%Z1에게 마법 화살을 쏩니다. (매지컬 %Y1 소모 · %Y2 남음)",
+      "hint_target": "매지컬 지속시간을 %Y20 소모하여 마법 화살로 %Y26 %Z-1(을)를 공격합니다. ({~Yellow}데미지: %Y18, 살해: %Y24{~})",
       "reason": "매지컬 시간이 모자람 (필요 %Y1 · 남음 %Y2)"
     },
     "cast_units": {},
     "cast_default": {},
     "no_attack": {
       "hint_ert": "202291",
-      "hint": "이 유닛은 공격할 수 없습니다."
+      "hint": "{~Pink}%Z-3(은)는 직접 공격이 불가능합니다.{~}"
+    },
+    "resurrect_hint": {
+      "living_ert": "202260",
+      "undead_ert": "202263",
+      "repair_ert": "202211",
+      "living": "%Z-2(을)를 부활시킵니다. ({~Aqua}부활시킬 생명력: %Y9, 수량: %Y19{~})",
+      "undead": "%Z-2를 되살립니다. ({~Aqua}되살릴 생명력: %Y9, 수량: %Y19{~})",
+      "repair": "%Z-2를 수리합니다. ({~Aqua}회복 가능한 최대 생명력: %Y8{~})"
     },
     "area_shot_fx": {
+      "empty_hex": "1",
       "fire": "",
       "death": "",
       "fire_sound": "",

@@ -276,7 +276,8 @@ _LHF_(DispatchAreaDamage)
         return EXEC_DEFAULT;
     // This point follows projectile drawing and the single native ammo decrement.
     c->eax = shooter->type;
-    NoteAreaShot(shooter, type);
+    // A shot at a hex where nobody stands: the explosion the game does not draw there (aoe_attack.cpp).
+    PlayEmptyHexSplash(shooter, type);
 
     if (type == AreaShotType::FIRE)
         c->return_address = 0x43F735;

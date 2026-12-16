@@ -377,6 +377,11 @@ ResurrectNow ResurrectFor(const H3CombatCreature *stack)
     return now;
 }
 
+INT32 ResurrectHitPointsOf(const H3CombatCreature *stack)
+{
+    return ResurrectFor(stack).hitPoints;
+}
+
 struct EnchanterNow
 {
     INT32 on;
@@ -1801,6 +1806,7 @@ void InstallAbilityHooks(PatcherInstance *pi)
 //           -1 its own ability was taken away
 //   what 2: area shot set here: -1 not set (the game / other plugins decide), 0 one target, 1 fire, 2 death cloud,
 //           3 physical
+//   what 3: hit points a resurrector brings back per creature (100 when not set: the Archangels')
 // -2: not in a battle, no such stack, or an unknown "what".
 // ------------------------------------------------------------------------------------------------
 #pragma comment(linker, "/EXPORT:MSA_QueryStack=_MSA_QueryStack@8")
@@ -1818,6 +1824,8 @@ extern "C" __declspec(dllexport) INT32 __stdcall MSA_QueryStack(INT32 stackId, I
         return msa::KindOf(stack);
     case 2:
         return msa::TraitSetting(msa::TRAIT_AREA_SHOT, stack);
+    case 3:
+        return msa::ResurrectHitPointsOf(stack);
     default:
         return -2;
     }

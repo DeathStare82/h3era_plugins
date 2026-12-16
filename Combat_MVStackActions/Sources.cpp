@@ -176,6 +176,25 @@ bool CanResurrect(const H3CombatCreature *stack)
     return stack->type == ARCHANGEL_TYPE || stack->type == SUPREME_ARCHANGEL_TYPE;
 }
 
+INT ResurrectHitPoints(const H3CombatCreature *stack)
+{
+    if (!stack)
+        return 100;
+    const INT fromQuery = Query(stack, 3, -1);
+    if (fromQuery > 0)
+        return fromQuery;
+    // Older Combat_MvStackAbility: its ERM function (x4 = hit points per creature, already 100 when unset).
+    const INT function = ErmFunctionId("MSA_GetStackResurrector");
+    if (function > 0 && StackKind(stack) == 2)
+    {
+        const INT args[1] = {stack->Index()};
+        INT results[16] = {};
+        if (CallErm(function, args, 1, results) && results[3] > 0)
+            return results[3];
+    }
+    return 100;
+}
+
 INT CastSource(const H3CombatCreature *stack)
 {
     if (!stack)
