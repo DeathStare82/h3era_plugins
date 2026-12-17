@@ -150,23 +150,21 @@ std::string ErtTemplate(LPCSTR ertKey, INT ertDefault, LPCSTR textKey, LPCSTR te
     return Text(textKey, textDefault);
 }
 
-// The magic arrow the Magical lets a stack shoot, as the game's Magic Arrow (15) would hurt this target: the level of
-// the Magical (37), the spell power of the stack's hero, the hero's Sorcery and the target's protections. An
-// estimate for the status bar; !?FU(MVA_OnActionHint) may give the mod's own numbers (x6 damage, x7 kills).
+// The magic arrow the Magical lets a stack shoot, as the mod's Magical counts it: the stack's creatures x their average
+// damage ((least + most) / 2), from the Magical's second level on x their most damage; then the target's own
+// protection from spells (Protection from Air / Fire..., the Golems' resistance) as the game applies it to Magic
+// Arrow. An estimate for the status bar (flags with 16); !?FU(MVA_OnActionHint) may give the mod's own numbers
+// (x6 damage, x7 kills).
 INT MagicArrowDamage(H3CombatManager *manager, H3CombatCreature *stack, H3CombatCreature *target, INT level)
 {
     if (!manager || !stack || !target)
         return 0;
-    const INT spellId = eSpell::MAGIC_ARROW;
-    H3Spell *spell = H3Spell::Get() + spellId;
-    H3Hero *hero = stack->GetOwner();
-    const INT side = stack->side == 1 ? 1 : 0;
-    const INT power = hero ? (std::max)(manager->heroSpellPower[side], 0) : 0;
-    INT damage = spell->GetBaseEffect((std::max)(0, (std::min)(level, 3)), power);
-    if (hero)
-        damage = hero->GetRealSpellDamage(damage, target, spellId, manager->hero[1 - side]);
-    else
-        damage = target->GetProtectiveSpellEffect(damage, spellId);
+    const INT64 count = (std::max)(stack->numberAlive, 0);
+    const INT64 least = (std::max)(stack->info.damageLow, 0);
+    const INT64 most = (std::max)(stack->info.damageHigh, 0);
+    const INT64 base = level >= 2 ? count * most : count * (least + most) / 2;
+    const INT damage = target->GetProtectiveSpellEffect(static_cast<INT>((std::min)(base, INT64(0x7FFFFFFF))),
+                                                         eSpell::MAGIC_ARROW);
     return (std::max)(damage, 0);
 }
 
@@ -680,6 +678,21 @@ void SwitcherDlgPanel::InitNewStackAttackType()
     const BOOL standStill = (ModeFlags() & modeflag::STAND_STILL) != 0;
     if (standStill != lastStandStill)
         shadingNeedsRegen = TRUE;
+    if ((newTurn || changed || oldRows != rows.size()) && source::DebugEnabled())
+    {
+        char list[160] = "";
+        for (const ActionRow &r : rows)
+        {
+            const size_t used = strlen(list);
+            snprintf(list + used, sizeof(list) - used, "%s%d%s", used ? "," : "", static_cast<INT>(r.action),
+                     r.enabled ? "" : "(off)");
+        }
+        source::DebugLog("turn: stack %d type %d, MSA kind %d, raises %d, no attack %d, charges %d, rows [%s], "
+                         "action %d%s, explosion hook %s",
+                         stackId, stack->type, source::StackKind(stack), raises, noAttack, stack->info.spellCharges,
+                         list, static_cast<INT>(selectedAction), newTurn ? " (new turn)" : "",
+                         aoe::SplashHooked() ? "on" : "OFF");
+    }
     PublishStrikeReturn();
     UpdateButtonStates();
 }
@@ -1294,7 +1307,13 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
         SetCombatCursor(target ? CURSOR_BREATH : CURSOR_FORBIDDEN);
         return;
     }
-    if (selectedAction == eAction::MAGIC_ARROW || selectedAction == eAction::CUSTOM)
+    // The magic arrow over a body / an empty hex where this resurrector can raise or repair (the game's spell
+    // cursor came through, Y_CanCast): the raising's own cursor and text below, not the arrow's X and text.
+    const bool raisingHere = selectedAction == eAction::MAGIC_ARROW && onField && manager->moveType == 20 && raises &&
+                             !LiveStackAt(manager, hex);
+    if (raisingHere)
+        modeHintHex = -1; // the arrow's text comes back when the mouse leaves the body
+    if ((selectedAction == eAction::MAGIC_ARROW || selectedAction == eAction::CUSTOM) && !raisingHere)
     {
         if (!onField)
         {
@@ -1346,6 +1365,14 @@ void SwitcherDlgPanel::AfterMouseOver(H3CombatManager *manager)
     // Raising the dead (the spell cursor of a resurrector in the ordinary modes): the mod's .ert texts, and for a
     // broken war machine (Combat_MvStackAbility's repair) a wrench instead of the resurrection cursor. 0x5A3FD0 gives
     // the body the resurrection would raise there (MSA's choice when it is on).
+    if (onField && hex != debugHex && source::DebugEnabled())
+    {
+        debugHex = hex;
+        H3CombatCreature *there = LiveStackAt(manager, hex);
+        source::DebugLog("mouse: stack %d (type %d) action %d, hex %d, cursor %d, %s, raises %d",
+                         stack->Index(), stack->type, static_cast<INT>(selectedAction), hex, manager->moveType,
+                         there ? (there->side == stack->side ? "ally" : "enemy") : "no living stack", raises);
+    }
     if (onField && manager->moveType == 20 && raises)
     {
         H3CombatCreature *body = THISCALL_4(H3CombatCreature *, 0x5A3FD0, manager, stack->side, hex, 1);
@@ -1870,6 +1897,12 @@ BOOL8 __stdcall ActionSwitcher::Y_CanCast(HiHook *h, H3CombatCreature *stack, IN
     case eAction::CAST:
         break; // the creature spell mode: wherever the game allows
     case eAction::MAGIC_ARROW:
+        // The magic arrow is shot only at living enemies: its "no creature spell" (flags 8) is about living
+        // stacks. Raising the dead / repairing a war machine (a body or an empty hex) stays as in the ordinary
+        // modes, so a resurrector under the Magical does not lose it.
+        if ((panel->ModeFlags() & modeflag::NO_SPELL) && (living || !panel->raises))
+            return FALSE;
+        break;
     case eAction::CUSTOM:
         if (panel->ModeFlags() & modeflag::NO_SPELL)
             return FALSE;
@@ -1926,8 +1959,11 @@ INT __stdcall ActionSwitcher::Y_GetCursorAction(HiHook *h, H3CombatManager *mana
         if (action == eAction::MAGIC_ARROW || action == eAction::CUSTOM)
         {
             const INT flags = panel->ModeFlags();
+            // The magic arrow keeps the spell cursor of a resurrector on a body / an empty hex (Y_CanCast let only
+            // that through): raising the dead and repairing are not the arrow's targets.
+            const bool raising = action == eAction::MAGIC_ARROW && panel->raises && !LiveStackAt(manager, hex);
             if ((melee && (flags & modeflag::NO_MELEE)) || (shoot && (flags & modeflag::NO_SHOOT)) ||
-                (spell && (flags & modeflag::NO_SPELL)))
+                (spell && (flags & modeflag::NO_SPELL) && !raising))
                 return 0;
         }
     }

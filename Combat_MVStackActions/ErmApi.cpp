@@ -401,10 +401,11 @@ State For(const H3CombatCreature *stack)
     s.present = s.duration > 0;
     const INT levelSpell = JsonInt("magical.level_spell", spell);
     s.level = levelSpell >= 0 && levelSpell < 81 ? stack->activeSpellLevel[levelSpell] : 0;
-    // One magic arrow uses 2 turns at advanced level and above, 3 below (json magical.cost.<level>).
+    // One magic arrow uses 3 turns, 2 at the Magical's third level (json magical.cost.<level>), as the mod's
+    // Magical does.
     char key[48];
     snprintf(key, sizeof(key), "magical.cost.%d", s.level);
-    s.cost = (std::max)(0, JsonInt(key, s.level >= 2 ? 2 : 3));
+    s.cost = (std::max)(0, JsonInt(key, s.level >= 3 ? 2 : 3));
     return s;
 }
 

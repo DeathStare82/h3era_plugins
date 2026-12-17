@@ -2,6 +2,7 @@
 // and the texts of Lang\mv_stack_actions.json. Nothing here is required: a missing piece turns its part off.
 #include "pch.h"
 #include <tlhelp32.h>
+#include <cstdarg>
 #include <cstring>
 #include <map>
 
@@ -263,6 +264,50 @@ bool CallErm(INT functionId, const INT *args, INT count, INT *results)
     memcpy(returned, savedReturned, sizeof(savedReturned));
     strcpy(h3_TextBuffer, text);
     return true;
+}
+
+namespace
+{
+// MvStackActions.log next to the game's exe, started on the first line of a game session.
+std::string DebugLogPath()
+{
+    char path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    std::string dir(path, n);
+    const size_t slash = dir.find_last_of("\\/");
+    dir = slash == std::string::npos ? std::string() : dir.substr(0, slash + 1);
+    return dir + "MvStackActions.log";
+}
+} // namespace
+
+bool DebugEnabled()
+{
+    // Read every time: at game start the Lang json may not be loaded yet.
+    return JsonInt("debug", 0) == 1;
+}
+
+void DebugLog(const char *format, ...)
+{
+    if (!format || !DebugEnabled())
+        return;
+    static bool started = false;
+    FILE *file = nullptr;
+    if (fopen_s(&file, DebugLogPath().c_str(), started ? "a" : "w") != 0 || !file)
+        return;
+    if (!started)
+    {
+        started = true;
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        fprintf(file, "Combat_MVStackActions log, %04d-%02d-%02d %02d:%02d:%02d\n", t.wYear, t.wMonth, t.wDay, t.wHour,
+                t.wMinute, t.wSecond);
+    }
+    va_list args;
+    va_start(args, format);
+    vfprintf(file, format, args);
+    va_end(args);
+    fputc('\n', file);
+    fclose(file);
 }
 
 namespace

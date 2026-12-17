@@ -229,14 +229,17 @@ void __stdcall HiHook_Shot_DrawBullet_ToHex(HiHook *h, H3CombatCreature *this_, 
 }
 
 // ---------------------------------------------------------------------------------------------
-// The explosion of an area shot at a hex where nobody stands. The game draws the fireball / death cloud from its
-// target creature and then once more on every stack it hurt (army::rangeAttack: the effect loop, then PowEffect on
-// the stacks hit); a shot at an empty hex that hurts nobody showed no explosion at all. So when the shot's centre
-// hex has no living creature, the explosion is drawn here, on that hex, when the shot's damage starts
-// (DispatchAreaDamage, after the missile has flown): the spell effect of Fireball (21) or Death Cloud (76) as the
-// game's shot uses it, with its sound, by Combat_MvStackAbility's hex animation steps (0x493FC0, blitter 0x47BA90,
-// 0x603190). Lang json area_shot_fx: fire / death = DEF names, fire_sound / death_sound = WAV names,
-// delay = ms per frame, empty_hex = "0" to turn it off.
+// The explosion of an area shot (army::rangeAttack 0x43F620, as homm3-decomp's army.cpp shows it): after the missile,
+// the Magogs' branch plays the Fireball effect and the Liches' branch the Death Cloud effect, frame by frame, with
+// combatManager::DrawSpellEffect (0x494F30) at coordinates taken from the target stack (MidX / MidY). For a shot
+// at a hex the plugin gives those coordinates with the two coordinate hooks below, which write them where an old
+// build kept them: in this game they missed (the Liches' cloud appeared beside the hex, the Magogs' fireball not at
+// all); they stay only so that a shot at an empty hex never asks a missing target for MidX. So in every shot
+// (HiHook_RangeAttack, whoever made it an area shot), every DrawSpellEffect call that comes from the shot function
+// itself gets the aimed hex's centre (the game's own "centred on a hex" spell placement: square y - 37 - height / 2),
+// the hex that is also the centre of the shot's damage. The game's later explosions on every stack hit (PowEffect,
+// from other functions) stay the game's. If the shot function drew no frame at all, the plugin draws the same effect
+// on the hex when the shot ends, with the game's own drawing routines (Lang json area_shot_fx).
 // ---------------------------------------------------------------------------------------------
 namespace
 {
@@ -244,11 +247,10 @@ std::string seenSplashDef[2]; // the game's own DEF names (fire, death), as it l
 
 constexpr UINT COMBAT_FINISHED = 0x132F8; // the battle is over: nothing is drawn any more
 constexpr UINT COMBAT_VISIBLE = 0x13300;  // 0x493FC0 draws nothing while this is 0
-constexpr UINT BATTLE_RECT = 0x694F68;    // left, top, right, bottom of the battlefield on the screen
-constexpr UINT REDRAW = 0x493FC0;         // (combat, show, recalc, full, delay ms, background, wait)
-constexpr UINT SCREEN_REDRAW = 0x603190;  // (window manager, x, y, w, h)
-constexpr UINT DEF_BLITTER = 0x47BA90;    // spell animations on hexes (as 0x496590 uses it)
-constexpr INT HEX_CENTER_UP = 37;         // the centre of a hex is 37 px above its square's y
+constexpr UINT REDRAW = 0x493FC0;         // combatManager::DrawFrame(update, limitCreature, limitDraw, delay, bg, wait)
+constexpr UINT DRAW_EFFECT = 0x494F30;    // combatManager::DrawSpellEffect(sprite, frame, x, y, flip, alpha)
+constexpr UINT UPDATE_COMBAT_AREA = 0x493300; // combatManager::UpdateCombatArea(): the battlefield onto the screen
+constexpr INT HEX_CENTER_UP = 37;         // the centre of a hex is 37 px above its square's y (the game: 16 + 21)
 
 void NoteNativeSplash(AreaShotType type, H3LoadedDef *def)
 {
@@ -275,15 +277,21 @@ INT SplashSpell(AreaShotType type)
 std::string SplashDef(AreaShotType type)
 {
     const bool death = type == AreaShotType::DEATH;
-    // 1. the Lang json; 2. the game's own table (the spell's effect); 3. what the game loaded for an earlier shot.
+    // 1. the Lang json; 2. the game's own table (the spell's effect, as the shot loads it); 3. what the game loaded
+    // for an earlier shot.
     LPCSTR configured = ReadTextOrDefault(death ? "mv_stack_actions.area_shot_fx.death"
                                                 : "mv_stack_actions.area_shot_fx.fire",
                                           "");
     if (configured && configured[0])
         return configured;
-    const H3MagicAnimation *anim = H3MagicAnimation::GetAnim(SplashSpell(type));
-    if (ReadablePointer(anim, sizeof(*anim)) && ReadablePointer(anim->defName, 1) && anim->defName[0])
-        return anim->defName;
+    const H3Spell *spell = H3Spell::Get() + SplashSpell(type);
+    // animationIndex is unsigned: "no effect" (-1) is a huge number here, and H3API's own "< 0" test misses it.
+    if (ReadablePointer(spell, sizeof(*spell)) && spell->animationIndex < 200)
+    {
+        const H3MagicAnimation *anim = H3MagicAnimation::GetAnim(SplashSpell(type));
+        if (ReadablePointer(anim, sizeof(*anim)) && ReadablePointer(anim->defName, 1) && anim->defName[0])
+            return anim->defName;
+    }
     return seenSplashDef[death ? 1 : 0];
 }
 
@@ -307,42 +315,6 @@ bool BattleIsDrawn(H3CombatManager *manager)
     return manager && manager->dlg && !*reinterpret_cast<const INT *>(base + COMBAT_FINISHED) &&
            *reinterpret_cast<const INT *>(base + COMBAT_VISIBLE) && !manager->IsHiddenBattle();
 }
-
-void DrawSplashFrame(H3CombatManager *manager, H3LoadedDef *def, INT frame, INT x, INT y)
-{
-    H3LoadedPcx16 *screen = H3WindowManager::Get()->screenPcx16;
-    if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
-        return;
-    const INT originX = manager->dlg->GetX(), originY = manager->dlg->GetY();
-    PUINT8 buffer = screen->buffer;
-    INT width = screen->width, height = screen->height;
-    x += originX;
-    y += originY;
-    // Only the battlefield part of the screen: the blitter clips to it (nothing drawn over HD's panels).
-    const INT *rect = reinterpret_cast<const INT *>(BATTLE_RECT);
-    const INT left = (std::max)(originX + rect[0], 0);
-    const INT top = (std::max)(originY + rect[1], 0);
-    const INT right = (std::min)(originX + rect[2] + 1, static_cast<INT>(screen->width));
-    const INT bottom = (std::min)(originY + rect[3] + 1, static_cast<INT>(screen->height));
-    const INT pixelSize = screen->scanlineSize / screen->width;
-    if ((pixelSize == 2 || pixelSize == 4) && right > left && bottom > top)
-    {
-        buffer += top * screen->scanlineSize + left * pixelSize;
-        width = right - left;
-        height = bottom - top;
-        x -= left;
-        y -= top;
-    }
-    THISCALL_15(void, DEF_BLITTER, def, 0, frame, 0, 0, def->widthDEF, def->heightDEF, buffer, x, y, width, height,
-                screen->scanlineSize, 0, 1);
-}
-
-void ShowBattlefieldRect(H3CombatManager *manager)
-{
-    const INT *rect = reinterpret_cast<const INT *>(BATTLE_RECT);
-    THISCALL_5(void, SCREEN_REDRAW, H3WindowManager::Get(), rect[0] + manager->dlg->GetX(),
-               rect[1] + manager->dlg->GetY(), rect[2] - rect[0] + 1, rect[3] - rect[1] + 1);
-}
 } // namespace
 
 void PlaySplash(H3CombatManager *manager, AreaShotType type, INT hex)
@@ -351,13 +323,20 @@ void PlaySplash(H3CombatManager *manager, AreaShotType type, INT hex)
         return;
     const std::string name = SplashDef(type);
     if (name.empty())
+    {
+        source::DebugLog("area splash: no DEF for type %d", static_cast<INT>(type));
         return;
+    }
     H3LoadedDef *def = H3LoadedDef::Load(name.c_str());
     if (!def)
+    {
+        source::DebugLog("area splash: %s did not load", name.c_str());
         return;
+    }
     INT frames = 0;
     if (def->groups && def->groupsCount > 0 && (!def->activeGroups || def->activeGroups[0]) && def->groups[0])
         frames = def->groups[0]->count;
+    source::DebugLog("area splash (plugin): %s, %d frames, hex %d", name.c_str(), frames, hex);
     if (frames > 0)
     {
         const H3CombatSquare &square = manager->squares[hex];
@@ -371,30 +350,113 @@ void PlaySplash(H3CombatManager *manager, AreaShotType type, INT hex)
             delay = 100;
         for (INT frame = 0; frame < frames; ++frame)
         {
-            // The game's own steps (0x4966DD): the battlefield into the screen buffer with the frame's wait (0x493FC0
-            // scales it by the combat speed), the DEF on top, then the battlefield onto the screen.
+            // Exactly the game's own explosion loop (army::rangeAttack): the battlefield with the frame's wait
+            // (DrawFrame scales it by the combat speed), the effect's frame on it, then the battlefield onto the
+            // screen. The same routines as the game's shot, so the picture lands where the game's would.
             THISCALL_7(void, REDRAW, manager, 0, 0, 0, delay, 1, 1);
-            DrawSplashFrame(manager, def, frame, x, y);
-            ShowBattlefieldRect(manager);
+            THISCALL_7(INT, DRAW_EFFECT, manager, def, frame, x, y, 0, 0);
+            THISCALL_1(void, UPDATE_COMBAT_AREA, manager);
         }
         THISCALL_7(void, REDRAW, manager, 1, 0, 0, 0, 1, 0);
     }
     def->Dereference();
 }
 
-void PlayEmptyHexSplash(const H3CombatCreature *shooter, AreaShotType type)
+namespace
 {
-    if (!shooter || (type != AreaShotType::FIRE && type != AreaShotType::DEATH))
-        return;
-    const INT hex = shooter->battlefieldDestination;
-    H3CombatManager *manager = P_CombatManager->Get();
-    if (!manager || hex < 0 || hex >= 187 || !atoi(ReadTextOrDefault("mv_stack_actions.area_shot_fx.empty_hex", "1")))
-        return;
-    // A living creature at the centre: the game draws the explosion on it (and on every stack it hurts).
-    const H3CombatCreature *center = manager->squares[hex].GetCreature();
-    if (center && center->numberAlive > 0)
-        return;
-    PlaySplash(manager, type, hex);
+constexpr UINT RANGE_ATTACK = 0x43F620;       // army::rangeAttack(target), thiscall (homm3-decomp 0x43F900 - 0x2E0)
+constexpr UINT RANGE_ATTACK_END = 0x43FE19;   // its size: 0x7F9
+constexpr UINT DRAW_SPELL_EFFECT = DRAW_EFFECT; // homm3-decomp 0x4953B0 - 0x480, as 0x493FC0 = 0x494440 - 0x480
+
+// The shot being fired: from the start of the shot function until it returns. active = its explosion (if it has
+// one) goes on hex.
+struct SplashShot
+{
+    bool active = false;
+    AreaShotType type = AreaShotType::NONE; // the plugin's kind for the shooter (for the plugin's own drawing)
+    INT hex = -1;
+    INT framesPlaced = 0;
+};
+SplashShot splashShot;
+bool placementHooked = false;
+
+INT __stdcall HiHook_DrawSpellEffect(HiHook *h, H3CombatManager *manager, H3LoadedDef *sprite, INT frame, INT x, INT y,
+                                     INT flipped, INT alpha)
+{
+    if (splashShot.active && sprite && manager && splashShot.hex >= 0 && splashShot.hex < 187)
+    {
+        const UINT from = static_cast<UINT>(h->GetReturnAddress());
+        if (from > RANGE_ATTACK && from <= RANGE_ATTACK_END)
+        {
+            const H3CombatSquare &square = manager->squares[splashShot.hex];
+            if (splashShot.framesPlaced == 0)
+                source::DebugLog("area splash (game): frame %d of a %dx%d effect, game x/y %d/%d -> %d/%d (hex %d)",
+                                 frame, sprite->widthDEF, sprite->heightDEF, x, y, square.x - sprite->widthDEF / 2,
+                                 square.y - sprite->heightDEF / 2 - HEX_CENTER_UP, splashShot.hex);
+            x = square.x - sprite->widthDEF / 2;
+            y = square.y - sprite->heightDEF / 2 - HEX_CENTER_UP;
+            ++splashShot.framesPlaced;
+        }
+    }
+    return THISCALL_7(INT, h->GetDefaultFunc(), manager, sprite, frame, x, y, flipped, alpha);
+}
+
+// The hex is one of the stack's own (the front or, for a two-hex creature, the rear one).
+bool StandsOn(const H3CombatCreature *stack, INT hex)
+{
+    if (stack->position == hex)
+        return true;
+    return stack->info.doubleWide && stack->GetSecondSquare() == hex;
+}
+
+// army::rangeAttack(target): every shot, whoever decided its kind (this plugin's DispatchAreaDamage, Combat_
+// MvStackAbility's MSA_SetStackAreaShot, typhonz.era or the game's own Magogs and Liches). Its explosion loop is
+// the only place the shot function draws a spell effect, and the hex the shot is aimed at
+// (battlefieldDestination: army::attack_hex writes it just before, as the plugin's area mode does for an empty hex)
+// is the centre of the shot's damage too. A target that does not stand there (some other way into the shot) keeps
+// the game's own placement.
+INT __stdcall HiHook_RangeAttack(HiHook *h, H3CombatCreature *shooter, H3CombatCreature *target)
+{
+    splashShot = SplashShot{};
+    if (placementHooked && areaShotEnabled && shooter)
+    {
+        const INT hex = shooter->battlefieldDestination;
+        if (hex >= 0 && hex < 187 && (!target || StandsOn(target, hex)))
+        {
+            splashShot.active = true;
+            splashShot.hex = hex;
+            splashShot.type = GetAreaShotType(shooter);
+        }
+    }
+    const INT result = THISCALL_2(INT, h->GetDefaultFunc(), shooter, target);
+    const SplashShot shot = splashShot;
+    splashShot = SplashShot{};
+    if (shot.active && (shot.type == AreaShotType::FIRE || shot.type == AreaShotType::DEATH))
+    {
+        source::DebugLog("area shot ended: type %d, hex %d, game frames placed %d", static_cast<INT>(shot.type),
+                         shot.hex, shot.framesPlaced);
+        // The game drew no frame of the explosion (no effect for the spell, or a mod took its drawing away): the
+        // plugin draws it on the hex now, with the game's own drawing routines.
+        if (shot.framesPlaced == 0 && atoi(ReadTextOrDefault("mv_stack_actions.area_shot_fx.empty_hex", "1")))
+            PlaySplash(P_CombatManager->Get(), shot.type, shot.hex);
+    }
+    return result;
+}
+
+// A call to the routine from inside the shot function: the game's explosion loop is where the plugin expects it.
+bool ShotCallsDrawSpellEffect()
+{
+    INT calls = 0;
+    for (UINT at = RANGE_ATTACK; at + 5 <= RANGE_ATTACK_END; ++at)
+        if (ByteAt(at) == 0xE8 && at + 5 + DwordAt(at + 1) == DRAW_SPELL_EFFECT)
+            ++calls;
+    return calls > 0;
+}
+} // namespace
+
+bool SplashHooked()
+{
+    return placementHooked;
 }
 
 // Координаты анимации выстрела магога.
@@ -1203,6 +1265,23 @@ void Install(PatcherInstance *patcher)
     patcher->WriteHiHook(0x43F6FC, CALL_, EXTENDED_, THISCALL_, HiHook_Shot_DrawBullet_ToHex);
     patcher->WriteLoHook(0x43F789, LoHook_Coords_MagogCast);
     patcher->WriteLoHook(0x43FB75, LoHook_Coords_LichCast);
+    // The explosion itself on the hex's centre (see HiHook_DrawSpellEffect), and the plugin's own one when the game
+    // drew none. Only when the shot function really calls the routine at the expected address.
+    // Both start as functions do ("push ebp", or a jump: another plugin's hook there first). Both hooks or neither:
+    // the shot hook is what turns the placement off after every shot.
+    placementHooked = false;
+    if (ShotCallsDrawSpellEffect() && (ByteAt(RANGE_ATTACK) == 0x55 || ByteAt(RANGE_ATTACK) == 0xE9) &&
+        (ByteAt(DRAW_SPELL_EFFECT) == 0x55 || ByteAt(DRAW_SPELL_EFFECT) == 0xE9))
+    {
+        HiHook *shotHook = patcher->WriteHiHook(RANGE_ATTACK, SPLICE_, THISCALL_, HiHook_RangeAttack);
+        if (shotHook)
+        {
+            if (patcher->WriteHiHook(DRAW_SPELL_EFFECT, SPLICE_, THISCALL_, HiHook_DrawSpellEffect))
+                placementHooked = true;
+            else
+                shotHook->Undo(); // without the drawing hook the shot hook has nothing to do
+        }
+    }
 
     // Keep the return animation when a shot deals no damage.
     patcher->WriteCodePatch(0x43F997, (char *)"0F 8E ~d", 0x43FA05);

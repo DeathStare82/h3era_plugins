@@ -28,10 +28,8 @@ bool IsAvailable(const H3CombatCreature *stack); // ... and can shoot now
 void Hover(H3CombatManager *manager, INT hex, bool force); // mouse on a battlefield hex (force: write the text again)
 void Leave(H3CombatManager *manager);           // mouse left the battlefield: highlights off
 bool Fire(H3CombatManager *manager, INT hex);   // sets the shot; false = not a target there
-// The fireball / death cloud of an area shot at a hex where no creature stands (the game draws none there), drawn
-// when the shot's damage starts (DispatchAreaDamage).
-void PlayEmptyHexSplash(const H3CombatCreature *shooter, AreaShotType type);
 void ResetTargeting(H3CombatManager *manager);
+bool SplashHooked(); // the explosion's placement on the aimed hex is in the game (see aoe_attack.cpp)
 void Install(PatcherInstance *patcher);
 void SetEnabled(bool enabled);
 } // namespace aoe
@@ -87,6 +85,9 @@ bool CallErm(INT functionId, const INT *args, INT count, INT *results);
 // ERT strings (z202291 ...): when the game's table does not have them, from the mod's .ert files, then through ERA.
 std::string ErmString(INT index);
 std::string ErtText(INT index); // an .ert string by number (202291 = z202291), "" if there is none
+// Lang json "debug": "1" writes what the plugin decides to MvStackActions.log in the game folder (for bug reports).
+void DebugLog(const char *format, ...);
+bool DebugEnabled(); // json "debug" is "1"
 } // namespace source
 
 // Frames of the battle cursors (CRCOMBAT.def, cursor type 2) this plugin uses. The Multiverse mod's CRCOMBAT.def has
@@ -299,6 +300,7 @@ class SwitcherDlgPanel
     INT blockedAttackHex = -1; // hex where an attack cursor was taken away from a unit that cannot attack
     INT noAttackHintHex = -1; // hex whose "cannot attack" text is on the status bar
     INT raiseHintHex = -1;    // hex whose resurrection text is on the status bar
+    INT debugHex = -1;        // hex last written to the debug log
     BOOL hintRebuilt = FALSE; // the game wrote its mouse text again (and !?MM0 ran): the mode's own text goes back
     BOOL menuOpen = FALSE;
     BOOL checkingAvailability = FALSE;
