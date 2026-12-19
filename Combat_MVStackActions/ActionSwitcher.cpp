@@ -730,7 +730,7 @@ void SwitcherDlgPanel::UpdateMenuLayout()
                     option::ButtonShowsNext(), hoveredOption);
     }
     // Above the bottom bar, right edge on the button's right edge.
-    const INT left = actionSwitchButton->GetX() + buttonWidth - ActionMenu::WIDTH;
+    const INT left = actionSwitchButton->GetX() + buttonWidth - menu.width;
     const INT top = actionSwitchButton->GetY() - kButtonY - menu.height - 2;
     menu.item->SetX(static_cast<UINT16>(left));
     menu.item->SetY(static_cast<UINT16>(top));
@@ -1010,7 +1010,7 @@ BOOL SwitcherDlgPanel::MenuContains(const INT screenX, const INT screenY, INT &x
         return FALSE;
     x = screenX - menu.item->GetAbsoluteX();
     y = screenY - menu.item->GetAbsoluteY();
-    return x >= 0 && y >= 0 && x < ActionMenu::WIDTH && y < menu.height;
+    return x >= 0 && y >= 0 && x < menu.width && y < menu.height;
 }
 
 BOOL SwitcherDlgPanel::HandleMenuMessage(H3CombatManager *manager, H3Msg *msg)

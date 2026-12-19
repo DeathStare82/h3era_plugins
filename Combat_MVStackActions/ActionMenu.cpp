@@ -12,6 +12,7 @@ namespace
 {
 constexpr LPCSTR kPanelArt = "MvActLst.pcx"; // MvActLst.bmp, once packed into a .pac
 constexpr INT kPad = 4;
+constexpr INT kTitleMargins = 2 * (ActionMenu::FRAME + kPad + 2); // of the panel's width, left and right of the title
 constexpr INT kIconWidth = 46;
 constexpr INT kIconHeight = 36;
 
@@ -215,42 +216,47 @@ void ActionMenu::Render(const std::vector<ActionRow> &rows, const ActionRow *cur
     if (!item)
         return;
     rowCount = rows.size();
+    if (!nameFont)
+        nameFont = H3Font::Load("medfont.fnt");
+    if (!smallFont)
+        smallFont = H3Font::Load("smalfont.fnt");
+
+    // The title has its line to itself. A long one (creature name with a level, say) makes the list wider, a segment
+    // at a time, until the game's own line breaking leaves it on one line.
+    char header[256];
+    snprintf(header, sizeof(header), Text("menu.title", "%s - actions"), title ? title : "");
+    H3Font *const headerFont = nameFont ? nameFont : smallFont;
+    INT w = WIDTH;
+    while (headerFont && w < MAX_WIDTH && headerFont->GetLinesCountInText(header, w - kTitleMargins) > 1)
+        w += SEGMENT;
+
     const INT h = HeightFor(rows.size());
     H3LoadedPcx16 *canvas = item->GetPcx();
-    if (!canvas || h != height)
+    if (!canvas || h != height || w != width)
     {
-        H3LoadedPcx16 *fresh = H3LoadedPcx16::Create(WIDTH, h);
+        H3LoadedPcx16 *fresh = H3LoadedPcx16::Create(w, h);
         if (!fresh)
             return;
         item->SetPcx(fresh);
         if (canvas)
             canvas->Destroy();
         canvas = fresh;
+        width = w;
         height = h;
-        item->SetWidth(WIDTH);
+        item->SetWidth(w);
         item->SetHeight(h);
     }
-    if (!nameFont)
-        nameFont = H3Font::Load("medfont.fnt");
-    if (!smallFont)
-        smallFont = H3Font::Load("smalfont.fnt");
 
-    DrawBackground(canvas, WIDTH, h);
+    DrawBackground(canvas, width, h);
     const INT needed = 6 + HEADER + static_cast<INT>(rows.size()) * ROW_HEIGHT + 4 + FOOTER;
     const INT extra = (h - 2 * FRAME - needed) / 2;
     const INT left = FRAME + kPad;
-    const INT right = WIDTH - FRAME - kPad;
+    const INT right = width - FRAME - kPad;
     INT y = FRAME + 6 + (extra > 0 ? extra : 0);
 
-    if (smallFont)
-    {
-        char header[160];
-        snprintf(header, sizeof(header), Text("menu.title", "%s - actions"), title ? title : "");
-        canvas->TextDraw(nameFont ? nameFont : smallFont, header, left + 2, y, right - left - 60, HEADER,
-                         eTextColor::HIGHLIGHT, eTextAlignment::MIDDLE_LEFT);
-        canvas->TextDraw(smallFont, Text("menu.close", "ESC: close"), right - 70, y, 68, HEADER, eTextColor::REGULAR,
-                         eTextAlignment::MIDDLE_RIGHT);
-    }
+    if (headerFont)
+        canvas->TextDraw(headerFont, header, left + 2, y, width - kTitleMargins, HEADER, eTextColor::HIGHLIGHT,
+                         eTextAlignment::MIDDLE_LEFT);
     y += HEADER;
     contentTop = y;
 
@@ -351,7 +357,7 @@ INT ActionMenu::OptionAt(INT x, INT y) const
 
 INT ActionMenu::RowAt(INT x, INT y) const
 {
-    if (x < FRAME || x >= WIDTH - FRAME || y < contentTop)
+    if (x < FRAME || x >= width - FRAME || y < contentTop)
         return -1;
     const INT row = (y - contentTop) / ROW_HEIGHT;
     return row >= 0 && row < static_cast<INT>(rowCount) ? row : -1;

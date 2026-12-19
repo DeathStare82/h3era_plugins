@@ -10,7 +10,10 @@
 
 ## 0. 이번 판에서 바뀐 것
 
-**여섯 번째 판 (이번)**
+**일곱 번째 판 (이번)**
+- **행동 목록의 제목이 온전히 보입니다.** 제목 오른쪽의 "ESC 닫기" 안내와 그 자리를 없애고, 제목이 한 줄을 다 쓰게 했습니다 (ESC로 닫는 것은 그대로). 이름이 길어 한 줄에 안 들어가면 창이 필요한 만큼 왼쪽으로 넓어집니다. json의 `menu.close`는 이제 쓰이지 않습니다 (남아 있어도 괜찮습니다).
+
+**여섯 번째 판**
 - **전투 기록의 "○○: 범위 사격 가능" 안내를 없앴습니다.** 범위 사격을 하는 부대의 차례가 올 때마다 전투 기록에 한 줄씩 쌓이던 글입니다. json의 `jsMod.shotAtArea.hintFormat.singular`·`plural` 문구는 이제 아무 데도 쓰이지 않습니다 (모드의 json에 남아 있어도 괜찮고, 지워도 됩니다). G 키, 행동 버튼, 목록, 하단바 글은 그대로입니다.
 
 **다섯 번째 판**
@@ -59,8 +62,8 @@
 
 이 레포의 다른 플러그인과 똑같습니다.
 
-1. 받은 `Combat_MVStackActions` 폴더의 파일을 레포의 같은 폴더에 **덮어써서** 올립니다. 이번(여섯 번째 판)에 바뀐 파일:
-   - `Combat_MVStackActions` 폴더: `aoe_attack.cpp`, `Lang\mv_stack_actions.json`, `README_KO.md`
+1. 받은 `Combat_MVStackActions` 폴더의 파일을 레포의 같은 폴더에 **덮어써서** 올립니다. 이번(일곱 번째 판)에 바뀐 파일:
+   - `Combat_MVStackActions` 폴더: `ActionMenu.cpp`, `ActionSwitcher.cpp`, `MvActions.h`, `Lang\mv_stack_actions.json`, `README_KO.md`
    - `Combat_MvStackAbility` 폴더: 이번에는 바뀐 것이 없습니다.
    - 새 파일은 없습니다. 위 파일만 올려도 되고, 폴더 전체를 덮어써도 됩니다.
    - GitHub 웹에서 올릴 때는 레포의 `Combat_MVStackActions` 폴더로 들어가서 **Add file → Upload files**로 파일들을 끌어다 놓고 **Commit changes**를 누르면 됩니다. `Data`와 `Lang` 안의 파일은 그 폴더로 들어가서 따로 올립니다.

@@ -117,7 +117,7 @@ namespace
         return true;
     }
 
-    const char* MvZ(int index)            // ERM z변수 읽기 (z11 → MvZ(11))
+    const char* MvZ(int index)            // ERM z변수 읽기 (스크롤 마법 설명 z481~ 에만 씀. 정보창 글은 MvStackTexts)
     {
         const char* s = Era::z[index];
         return s ? s : "";
@@ -220,6 +220,27 @@ namespace
         return out;
     }
 
+    // ---------------------------------------------------------------
+    // 전투 유닛 정보창의 글: ERM의 s^이름^ 변수를 직접 읽는다 (예전에는 z11~z22로 옮겨 받았음)
+    //   s^이름^ / i^이름^ 은 SN:W^이름^ 과 같은 저장소라서, 위의 MvSnStr / MvSnInt 로 그대로 읽힌다.
+    //   이름은 대소문자까지 ERM과 똑같아야 한다. 값이 비어 있으면 그 항목은 표시하지 않는다.
+    // ---------------------------------------------------------------
+    struct MvStackTexts
+    {
+        std::string name         = MvSnStr("Stack_Name");          // 유닛 이름 (예전 z11)
+        std::string retaliation  = MvSnStr("Stack_Retaliation");   // 반격횟수 (z12)
+        std::string fightValue   = MvSnStr("Stack_FightValue");    // 전투력 (z13)
+        std::string specialty    = MvSnStr("Mon_Specialty");       // 특수능력 설명 (z14)
+        std::string extraShots   = MvSnStr("Stack_ExtraShots");    // 여분발사횟수 (z15)
+        std::string morale       = MvSnStr("Stack_Moral");         // 사기 (z16)
+        std::string moraleHint   = MvSnStr("Stack_Moral_Hint");    // 사기 설명 (z17)
+        std::string luck         = MvSnStr("Stack_Luck");          // 행운 (z18)
+        std::string luckHint     = MvSnStr("Stack_Luck_Hint");     // 행운 설명 (z19)
+        std::string etc          = MvSnStr("Stack_etc");           // 추가 설명: 방해광선/복제 등 (z20)
+        std::string appliedSpell = MvSnStr("Stack_AppliedSpell");  // 적용된 마법 통짜 목록 (z21)
+        std::string beginNumber  = MvSnStr("Stack_BeginNumber");   // 원래 수량 (z22)
+    };
+
     // 스크롤바 (마법이 목록 칸을 넘칠 때만 생김)
     constexpr int MV_SCROLLBAR_TEMPLATE_ID = 599;   // 아이템 ID 30599
     constexpr int MV_SCROLLBAR_WIDTH       = 16;
@@ -284,7 +305,7 @@ namespace
         return out;
     }
 
-    // z21 한 줄 "(중급)마법의 힘 3턴" → "마법의 힘"
+    // 목록 한 줄 "(중급)마법의 힘 3턴" → "마법의 힘"
     std::string MvSpellNameFromRow(const std::string& rowText)
     {
         const std::string t = MvStripColorTags(rowText);
@@ -825,7 +846,7 @@ void CreatureDlgHandler::AddNonBattleStats()
     MvAddText(dlg, 38, 20, specTop, 257, specBottom - specTop, specText.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, specHint.c_str());
 }
 
-// 커스텀 유닛 정보창 전체 배치 (z11~z22, SN:W^Mv_AppSp_..^ + C++ 계산값)
+// 커스텀 유닛 정보창 전체 배치 (s^Stack_..^, SN:W^Mv_AppSp_..^ + C++ 계산값)
 void CreatureDlgHandler::AddCustomStats()
 {
     if (!dlg)
@@ -847,8 +868,10 @@ void CreatureDlgHandler::AddCustomStats()
     if (auto* desc = FindOriginalDescription())
         desc->HideDeactivate();
 
-    // ---------- 1. 유닛 이름 (z11) ----------
-    MvAddText(dlg, 1, 20, 23, 409, 17, MvZ(11), NH3Dlg::Text::MEDIUM, MV_TOP_CENTER);
+    MvStackTexts texts; // s^..^ 변수를 지금 한 번 읽는다
+
+    // ---------- 1. 유닛 이름 (s^Stack_Name^) ----------
+    MvAddText(dlg, 1, 20, 23, 409, 17, texts.name.c_str(), NH3Dlg::Text::MEDIUM, MV_TOP_CENTER);
 
     // ---------- 2. 상태 (ERT 202762번 힌트 연동) ----------
     std::string statusLabel = GetErtText(202755, "{~White}상태{~}");
@@ -883,56 +906,56 @@ void CreatureDlgHandler::AddCustomStats()
         MvAddText(dlg, 210, 311, 67, 118, 17, spellBuf, NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, spellHint.c_str());
     }
 
-    // ---------- 4. 여분발사횟수 (ERT 202764번 힌트 연동) ----------
-    if (!MvIsEmpty(MvZ(15)))
+    // ---------- 4. 여분발사횟수 (s^Stack_ExtraShots^, ERT 202764번 힌트 연동) ----------
+    if (!MvIsEmpty(texts.extraShots.c_str()))
     {
         std::string shotLabel = GetErtText(202757, "{~White}여분발사횟수{~}");
         std::string shotHint  = GetErtText(202764, "이번 전투에서 사용할 수 있는 추가 사격 횟수입니다.");
         
         MvAddText(dlg, 104, 311, 86, 110, 17, shotLabel.c_str(), NH3Dlg::Text::MEDIUM, eTextAlignment::TOP_LEFT, shotHint.c_str());
-        MvAddText(dlg, 204, 311, 86, 118, 17, MvZ(15), NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, shotHint.c_str());
+        MvAddText(dlg, 204, 311, 86, 118, 17, texts.extraShots.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, shotHint.c_str());
     }
 
-    // ---------- 5. 원래 수량 (ERT 202765번 힌트 연동) ----------
+    // ---------- 5. 원래 수량 (s^Stack_BeginNumber^, ERT 202765번 힌트 연동) ----------
     std::string origLabel = GetErtText(202760, "{~White}원래 수량:{~}");
     std::string origHint  = GetErtText(202765, "부대의 소환 또는 부활 전 원래 개체 수입니다.");
     
     MvAddText(dlg, 30, 48, 185, 113, 17, origLabel.c_str(), NH3Dlg::Text::MEDIUM, eTextAlignment::TOP_LEFT, origHint.c_str());
-    MvAddText(dlg, 40, 48, 185, 113, 17, MvZ(22), NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, origHint.c_str());
+    MvAddText(dlg, 40, 48, 185, 113, 17, texts.beginNumber.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, origHint.c_str());
 
-    // ---------- 6. 반격횟수 (ERT 202766번 힌트 연동) ----------
+    // ---------- 6. 반격횟수 (s^Stack_Retaliation^, ERT 202766번 힌트 연동) ----------
     std::string retLabel = GetErtText(202761, "{~White}반격횟수{~}");
     std::string retHint  = GetErtText(202766, "이번 턴에 적의 공격에 대응하여 반격할 수 있는 남은 횟수입니다.");
     
     MvAddText(dlg, 109, 194, 185, 80, 17, retLabel.c_str(), NH3Dlg::Text::MEDIUM, eTextAlignment::TOP_LEFT, retHint.c_str());
-    MvAddText(dlg, 209, 194, 185, 80, 17, MvZ(12), NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, retHint.c_str());
+    MvAddText(dlg, 209, 194, 185, 80, 17, texts.retaliation.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, retHint.c_str());
 
-    // ---------- 7. 사기 (z16) + 설명 (z17) ----------
-    MvAddText(dlg, 212, 48, 204, 227, 17, MvZ(16), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, MvZ(17));
-    MvAddText(dlg, 312, 108, 206, 167, 17, MvZ(17), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, MvZ(17));
+    // ---------- 7. 사기 (s^Stack_Moral^) + 설명 (s^Stack_Moral_Hint^) ----------
+    MvAddText(dlg, 212, 48, 204, 227, 17, texts.morale.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, texts.moraleHint.c_str());
+    MvAddText(dlg, 312, 108, 206, 167, 17, texts.moraleHint.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, texts.moraleHint.c_str());
 
-    // ---------- 8. 행운 (z18) + 설명 (z19) ----------
-    MvAddText(dlg, 213, 48, 223, 227, 17, MvZ(18), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, MvZ(19));
-    MvAddText(dlg, 313, 108, 225, 167, 17, MvZ(19), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, MvZ(19));
+    // ---------- 8. 행운 (s^Stack_Luck^) + 설명 (s^Stack_Luck_Hint^) ----------
+    MvAddText(dlg, 213, 48, 223, 227, 17, texts.luck.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, texts.luckHint.c_str());
+    MvAddText(dlg, 313, 108, 225, 167, 17, texts.luckHint.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, texts.luckHint.c_str());
 
-    // ---------- 9. 전투력 + 지속시간 힌트 (z13) ----------
+    // ---------- 9. 전투력 + 지속시간 힌트 (s^Stack_FightValue^) ----------
     std::string powerHint = GetErtText(202769, "전투력이 높을수록 걸리는 마법의 지속시간이 짧아짐");
-    MvAddText(dlg, 31, 20, 244, 257, 30, MvZ(13), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, powerHint.c_str());
+    MvAddText(dlg, 31, 20, 244, 257, 30, texts.fightValue.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, powerHint.c_str());
 
-    // ---------- 10. 특수능력 라벨 + 설명 (z14) ----------
+    // ---------- 10. 특수능력 라벨 + 설명 (s^Mon_Specialty^) ----------
     std::string specLabel = GetErtText(202758, "{~White}특수능력:{~}");
     std::string specHint  = GetErtText(202767, "현재 부대가 보유한 고유 특수 능력 정보입니다.");
     
     MvAddText(dlg, 37, 20, 274, 257, 17, specLabel.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, specHint.c_str());
-    // 설명 부분(38)의 힌트를 MvZ(14)에서 specHint.c_str()로 변경하여 202767 문구가 뜨도록 통일
-    MvAddText(dlg, 38, 20, 289, 257, 56, MvZ(14), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, specHint.c_str());
+    // 설명 부분(38)의 힌트도 라벨과 같은 202767 문구
+    MvAddText(dlg, 38, 20, 289, 257, 56, texts.specialty.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, specHint.c_str());
 
-    // ---------- 11. 추가 설명: 방해광선/복제 등 (z20) ----------
-    MvAddText(dlg, 41, 20, 345, 257, 30, MvZ(20), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, MvZ(20));
+    // ---------- 11. 추가 설명: 방해광선/복제 등 (s^Stack_etc^) ----------
+    MvAddText(dlg, 41, 20, 345, 257, 30, texts.etc.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, texts.etc.c_str());
 
     // ---------- 12. 적용된 마법 (SN:W^Mv_AppSp_..^ 줄 단위) (ERT 202768번 힌트 연동) ----------
     const bool perRow = CollectAppliedSpellRows();
-    const char* applied = MvZ(21);   // ERM을 아직 안 바꿨을 때만 쓰는 예전 통짜 목록
+    const char* applied = texts.appliedSpell.c_str();   // ERM을 아직 안 바꿨을 때만 쓰는 예전 통짜 목록
     const int appliedCount = perRow ? static_cast<int>(appliedSpellRows.size()) : MvCountLines(applied);
     std::string appliedLabel = MvFormatCount(GetErtText(202759, "{~LightBlue}적용된 마법 (%d){~}"), appliedCount);
     std::string appliedHint  = GetErtText(202768, "현재 부대에 영향을 주고 있는 마법 및 지속시간 목록입니다.");
@@ -973,7 +996,7 @@ CreatureDlgHandler::CreatureDlgHandler(H3CreatureInfoDlg *dlg, H3CombatCreature 
     if (stack)
     {
         HideDefaultBattleSpellItems();
-        // AddSpellEffects();   // [Multiverse] z21 텍스트 목록으로 대체
+        // AddSpellEffects();   // [Multiverse] 적용된 마법 텍스트 목록으로 대체
     }
 }
 
@@ -1117,7 +1140,7 @@ BOOL CreatureDlgHandler::AlignItems()
 
 BOOL CreatureDlgHandler::BuildDescriptionArea()
 {
-    // [Multiverse] 원본 설명 영역은 사용하지 않는다. 특수능력은 AddCustomStats()에서 z14로 직접 그림.
+    // [Multiverse] 원본 설명 영역은 사용하지 않는다. 특수능력은 AddCustomStats()에서 s^Mon_Specialty^로 직접 그림.
     ResetExperienceSkillsPanel();
     ReleaseUnownedSkillImages();
     if (H3DlgText* description = FindOriginalDescription())
@@ -1152,7 +1175,7 @@ BOOL CreatureDlgHandler::AddExperienceButton()
 
 BOOL CreatureDlgHandler::AddSpellEffects()
 {
-    return FALSE;   // [Multiverse] 마법 목록은 z21 텍스트로 대체 — daemon 아이콘/x턴 표시 비활성화
+    return FALSE;   // [Multiverse] 마법 목록은 텍스트로 대체 — daemon 아이콘/x턴 표시 비활성화
     if (!stack)
         return FALSE;
     const auto spells = CollectActiveSpells(stack);

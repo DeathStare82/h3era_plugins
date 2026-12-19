@@ -244,12 +244,14 @@ class ActionMenu
     static constexpr INT FRAME = 16;  // frame width of the list picture (MvActLst)
     static constexpr INT SEGMENT = 32; // frame segment length: panel sizes are whole segments
     static constexpr INT TILE = 128;   // period of the centre texture
-    static constexpr INT WIDTH = 2 * FRAME + 8 * SEGMENT;
+    static constexpr INT WIDTH = 2 * FRAME + 8 * SEGMENT; // at least; a title that needs more gets more segments
+    static constexpr INT MAX_WIDTH = WIDTH + 5 * SEGMENT;
     static constexpr INT ROW_HEIGHT = 40;
     static constexpr INT HEADER = 18;
     static constexpr INT FOOTER = 36; // key help line + the button picture option (radio buttons)
 
     H3DlgPcx16 *item = nullptr;
+    INT width = WIDTH;
     INT height = 0;
     INT contentTop = 0; // first row, in panel coordinates
 
