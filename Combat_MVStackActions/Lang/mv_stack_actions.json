@@ -174,8 +174,6 @@
   "jsMod": {
     "shotAtArea": {
       "hintFormat": {
-        "singular": "%s: 범위 사격 가능 (G: 범위 사격 켜기/끄기)",
-        "plural": "%s: 범위 사격 가능 (G: 범위 사격 켜기/끄기)",
         "desc": "여기에 사격",
         "descOnTarget": "%s에게 사격 (사격 횟수: %d, 피해: %s)",
         "offDescOnTarget": "%s에게 사격",

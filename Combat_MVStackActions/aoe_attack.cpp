@@ -9,14 +9,10 @@ namespace aoe
 {
 
 // Строки из JSON
-constexpr LPCSTR SINGULAR_HINT_FORMAT_NAME_JSON_KEY_FORMAT = "jsMod.shotAtArea.hintFormat.singular";
-constexpr LPCSTR PLURAL_HINT_FORMAT_NAME_JSON_KEY_FORMAT = "jsMod.shotAtArea.hintFormat.plural";
 constexpr LPCSTR DESC_FORMAT_NAME_JSON_KEY_FORMAT = "jsMod.shotAtArea.hintFormat.desc";
 constexpr LPCSTR DESC_ON_TARGET_FORMAT_NAME_JSON_KEY_FORMAT = "jsMod.shotAtArea.hintFormat.descOnTarget";
 constexpr LPCSTR OFF_DESC_ON_TARGET_FORMAT_NAME_JSON_KEY_FORMAT = "jsMod.shotAtArea.hintFormat.offDescOnTarget";
 constexpr LPCSTR CANNOT_SHOOT_HINT_FORMAT_NAME_JSON_KEY_FORMAT = "jsMod.shotAtArea.hintFormat.cannotShootHint";
-
-#define o_NetworkGame *(bool *)0x69959C
 
 // Является ли атака атакой по стене.
 // Если является, второй параметр функции отрисовки выстрела будет считаться элементом замка.
@@ -81,42 +77,6 @@ void GetCombatCursorPosition(int &x, int &y)
 }
 
 ////////////////////////////////////////////////////////////// HOOKS
-
-// Устанавливаем подсказку площадного выстрела при наступлении хода существа
-_LHF_(LoHook_PrepareAction_LichMagogCast)
-{
-    if (!areaShotEnabled)
-        return EXEC_DEFAULT;
-    // 10103D10
-
-    // Стек.
-    H3CombatCreature *stack = reinterpret_cast<H3CombatCreature *>(c->ebx);
-
-    // Бой отрисовывается и это человек за этим компьютером.
-    if (!P_CombatManager->IsHiddenBattle() && P_CombatManager->isNotAI[P_CombatManager->currentActiveSide] &&
-        (!o_NetworkGame ||
-         THISCALL_2(BOOL8, 0x4CE630, P_Game->Get(), P_CombatManager->heroOwner[P_CombatManager->currentActiveSide])))
-    {
-        // Стек может стрелять по площади.
-        if (IsAvailable(stack))
-        {
-            // Стек может стрелять.
-            if (CanShoot(stack, 0))
-            {
-                // Читаем строку из json
-                const bool isSingle = stack->numberAlive == 1;
-                const char *hintFormat = ReadTextOrDefault(isSingle ? SINGULAR_HINT_FORMAT_NAME_JSON_KEY_FORMAT
-                                                                    : PLURAL_HINT_FORMAT_NAME_JSON_KEY_FORMAT,
-                                                           "%s can fire an area shot.");
-                // Пишем подсказку в лог.
-                sprintf(h3_TextBuffer, hintFormat, isSingle ? stack->info.nameSingular : stack->info.namePlural);
-                P_CombatManager->AddStatusMessage(h3_TextBuffer);
-            }
-        }
-    }
-
-    return EXEC_DEFAULT;
-}
 
 // Убираем невозможность стрельбы в произвольный гекс для площадного выстрела.
 _LHF_(LoHook_MakeAttack_LichMagogCast)
@@ -1250,8 +1210,8 @@ void Install(PatcherInstance *patcher)
         return;
     installed = true;
 
-    // Show the area attack hint when an eligible stack's turn begins.
-    patcher->WriteLoHook(0x4650D0, LoHook_PrepareAction_LichMagogCast);
+    // The notice "... can fire an area shot" at the start of such a stack's turn (the old plugin's hook at 0x4650D0) is
+    // gone on purpose: it filled the battle log.
 
     // Allow area shots to target empty hexes and creature stacks.
     patcher->WriteLoHook(0x4457CE, LoHook_MakeAttack_LichMagogCast);

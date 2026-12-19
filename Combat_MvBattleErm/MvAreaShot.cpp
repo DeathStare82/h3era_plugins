@@ -41,7 +41,9 @@ constexpr UINT CLEAR_EFFECTS = 0x5A69C0;      // combatManager::clearEffects()
 constexpr UINT CLEAR_EFFECTS_SIZE = 0x14;
 constexpr UINT EFFECTED = 0x547C;             // combat: BOOL8[2][20]
 constexpr INT32 EFFECTED_PER_SIDE = 20;
-constexpr INT32 SHOT_EFFECT = -0x14;          // [ebp-14h]: spell effect of the fireball branch, -1 = physical shot
+constexpr INT32 SHOT_EFFECT = -0x14;          // [ebp-14h]: the Fireball spell's animation number in the first loop.
+                                              // -1 = a physical shot (other plugins put it there), but also a fireball
+                                              // in a game whose Fireball spell has no animation of its own
 constexpr UINT AREA_ATTACK_VALUE = 0x41EF20;  // fastcall (shooter, hex, own side, params): the AI's value of a shot there
 constexpr UINT CHOOSE_SHOOTER_TARGET = 0x41ED00; // calls it
 constexpr UINT CHOOSE_SHOOTER_TARGET_SIZE = 0x220;
@@ -283,28 +285,8 @@ INT32 __stdcall HookRangeAttack(HiHook *hook, H3CombatCreature *shooter, H3Comba
     return result;
 }
 
-// At "call clearEffects" before either loop: ecx = combat, ebp = the shot function's frame.
-int __stdcall HookClearEffects(LoHook *hook, HookContext *c)
-{
-    MVB_FIRST_CALL("HookClearEffects");
-    const UINT call = hook->GetAddress();
-    const INT32 site = call == clearCalls[0] ? 0 : 1;
-    H3CombatManager *combat = reinterpret_cast<H3CombatManager *>(c->ecx);
-    THISCALL_1(void, clearTargets[site], combat);
-    if (!shots.empty())
-    {
-        Shot &shot = shots.back();
-        shot.kind = site == 1                                               ? KIND_DEATH
-                    : *reinterpret_cast<INT32 *>(c->ebp + SHOT_EFFECT) == -1 ? KIND_OTHER
-                                                                            : KIND_FIRE;
-        PrepareHits(combat, shot);
-    }
-    c->return_address = call + 5;
-    return NO_EXEC_DEFAULT;
-}
-
 // ------------------------------------------------------------------------------------------------
-// Estimates (cursor hint, AI)
+// The kind of a shot
 // ------------------------------------------------------------------------------------------------
 typedef INT32(__stdcall *QueryStackFn)(INT32 stackId, INT32 what);
 
@@ -349,6 +331,59 @@ INT32 ShotKind(const H3CombatCreature *shooter)
     return type == 45 ? KIND_FIRE : type == 64 || type == 65 || type == 196 ? KIND_DEATH : KIND_NONE;
 }
 
+// The kind of an area shot that is in one of the two loops. site 1 = the death cloud's own loop; site 0 = the loop of
+// the fireball, which physical area shots share. Those arrive with -1 in place of the animation number, but the number
+// itself is read from the Fireball spell, and it is -1 as well when the mod took that animation away. So -1 proves
+// nothing: then the settings the shot was decided by are asked, and only a shot set to "physical" is one.
+INT32 KindInLoop(const H3CombatCreature *shooter, INT32 site, INT32 effect)
+{
+    if (site == 1)
+        return KIND_DEATH;
+    if (effect != -1)
+        return KIND_FIRE;
+    return shooter && ShotKind(shooter) == KIND_OTHER ? KIND_OTHER : KIND_FIRE;
+}
+
+// One line in the log file for every new combination, so a wrong kind can be traced.
+void LogKind(const H3CombatCreature *shooter, INT32 site, INT32 effect, INT32 kind)
+{
+    static std::map<INT32, INT32> seen; // creature type -> kind
+    const INT32 type = shooter ? Field<INT32>(shooter, st::TYPE) : -1;
+    const auto found = seen.find(type);
+    if (found != seen.end() && found->second == kind)
+        return;
+    seen[type] = kind;
+    if (site == 1)
+        Log("area shot: creature %d, death cloud loop -> kind %d", type, kind);
+    else
+        Log("area shot: creature %d, fireball loop, animation number %d, set to %d (0 fire, 1 death, 2 other, -1 none) "
+            "-> kind %d",
+            type, effect, shooter ? ShotKind(shooter) : -1, kind);
+}
+
+// At "call clearEffects" before either loop: ecx = combat, ebp = the shot function's frame.
+int __stdcall HookClearEffects(LoHook *hook, HookContext *c)
+{
+    MVB_FIRST_CALL("HookClearEffects");
+    const UINT call = hook->GetAddress();
+    const INT32 site = call == clearCalls[0] ? 0 : 1;
+    H3CombatManager *combat = reinterpret_cast<H3CombatManager *>(c->ecx);
+    THISCALL_1(void, clearTargets[site], combat);
+    if (!shots.empty())
+    {
+        Shot &shot = shots.back();
+        const INT32 effect = site == 0 ? *reinterpret_cast<INT32 *>(c->ebp + SHOT_EFFECT) : 0;
+        shot.kind = KindInLoop(shot.shooter, site, effect);
+        LogKind(shot.shooter, site, effect, shot.kind);
+        PrepareHits(combat, shot);
+    }
+    c->return_address = call + 5;
+    return NO_EXEC_DEFAULT;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Estimates (cursor hint, AI)
+// ------------------------------------------------------------------------------------------------
 bool HasSetting(const H3CombatCreature *stack)
 {
     for (INT32 kind = 0; kind < KINDS; ++kind)

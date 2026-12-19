@@ -10,7 +10,10 @@
 
 ## 0. 이번 판에서 바뀐 것
 
-**다섯 번째 판 (이번)**
+**여섯 번째 판 (이번)**
+- **전투 기록의 "○○: 범위 사격 가능" 안내를 없앴습니다.** 범위 사격을 하는 부대의 차례가 올 때마다 전투 기록에 한 줄씩 쌓이던 글입니다. json의 `jsMod.shotAtArea.hintFormat.singular`·`plural` 문구는 이제 아무 데도 쓰이지 않습니다 (모드의 json에 남아 있어도 괜찮고, 지워도 됩니다). G 키, 행동 버튼, 목록, 하단바 글은 그대로입니다.
+
+**다섯 번째 판**
 - **범위 사격 폭발(파이어 볼·죽음의 구름) 위치**: 게임 코드(homm3-decomp의 사격 함수 `army::range_attack`)를 확인했습니다. 게임은 화살이 닿은 뒤 폭발 그림을 한 장씩 그리는 함수(0x494F30)를 부르는데, 예전 플러그인은 그 앞에서 좌표를 계산해 넣는 방식이라 이 게임에서는 엉뚱한 자리(리치의 구름이 옆에, 마고그의 불꽃은 안 보임)가 되었습니다. 이제 **사격 함수 안에서 그 그리기 함수가 불릴 때마다, 그리기 직전에 좌표를 겨냥한 칸의 가운데로 바꿉니다.** 게임의 소리·속도·장수는 그대로이고, 빈 칸이든 부대가 있든, 이 플러그인·Combat_MvStackAbility(`MSA_SetStackAreaShot`)·타이푼 에디터·게임 원래의 마고그·리치 어느 쪽이 정한 범위 사격이든 같습니다. 게임이 한 장도 그리지 않았으면 사격이 끝날 때 플러그인이 **게임과 같은 그리기 함수로** 그 칸에 그립니다 (5장).
 - **마법 화살 상태의 부활·수리**: 매지컬이 걸린 부활 부대(파워 리치, 드워프 등)는 차례가 마법 화살로 시작하는데, 그 상태(flags 8)에서는 부대 마법 커서가 모두 꺼져서 **시체 위에서 부활·수리가 안 됐습니다.** 이제 마법 화살 상태에서도 시체·부서진 병기 위에서는 평소 행동처럼 부활·수리 커서와 안내문이 나옵니다. 살아 있는 부대에 거는 부대 마법은 예전처럼 꺼집니다 (3장, 7장).
 - **매지컬 비용**: 중급(레벨 2)도 3, 고급(레벨 3)만 2로 고쳤습니다 (json `magical.cost`).
@@ -56,9 +59,9 @@
 
 이 레포의 다른 플러그인과 똑같습니다.
 
-1. 받은 `Combat_MVStackActions` 폴더의 파일을 레포의 같은 폴더에 **덮어써서** 올립니다. 이번(다섯 번째 판)에 바뀐 파일:
-   - `Combat_MVStackActions` 폴더: `ActionSwitcher.cpp`, `aoe_attack.cpp`, `AreaShotTypes.cpp`, `Sources.cpp`, `ErmApi.cpp`, `MvActions.h`, `Lang\mv_stack_actions.json`, `README_KO.md`
-   - `Combat_MvStackAbility` 폴더: 이번에는 바뀐 것이 없습니다 (네 번째 판에서 올리고 빌드한 그대로).
+1. 받은 `Combat_MVStackActions` 폴더의 파일을 레포의 같은 폴더에 **덮어써서** 올립니다. 이번(여섯 번째 판)에 바뀐 파일:
+   - `Combat_MVStackActions` 폴더: `aoe_attack.cpp`, `Lang\mv_stack_actions.json`, `README_KO.md`
+   - `Combat_MvStackAbility` 폴더: 이번에는 바뀐 것이 없습니다.
    - 새 파일은 없습니다. 위 파일만 올려도 되고, 폴더 전체를 덮어써도 됩니다.
    - GitHub 웹에서 올릴 때는 레포의 `Combat_MVStackActions` 폴더로 들어가서 **Add file → Upload files**로 파일들을 끌어다 놓고 **Commit changes**를 누르면 됩니다. `Data`와 `Lang` 안의 파일은 그 폴더로 들어가서 따로 올립니다.
 2. 올리면 **Actions** 탭에서 빌드가 자동으로 돌아갑니다. 초록색 체크가 뜨면 그 실행을 눌러 아래쪽 **Artifacts**의 `mv_stack_actions`를 받습니다.

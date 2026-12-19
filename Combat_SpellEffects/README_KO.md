@@ -6,6 +6,7 @@
 | 대상 | 원래(WoG/ERA) | 이 플러그인 |
 |---|---|---|
 | 콜드레이(기본: 아이스 볼트 16번) | 얼음 화살이 날아감 | 시전자 손에서 대상까지 **파란 링 DEF가 줄지어** 나타남 |
+| **방해광선(47번)** | 광선 그림 하나가 날아가 대상에서 터짐 | 손에서 대상까지 **링이 점점 커지며 줄지어** 나타난 뒤, **맞은 부대의 그림이 물결처럼 출렁임** |
 | 번개(라이트닝 볼트 17번) | 하늘에서 번개 DEF가 내리꽂힘 | 시전자 **손에서 대상까지** 번개 줄기가 뻗어 나감 |
 | 죽음의 물결(24번) | 모든 부대 위에 DEF가 나타남 | DEF가 나타나기 **전에 전장 화면이 물결처럼 휘었다가** 돌아옴 |
 | 복제(65번) | 몸 전체가 파란색 | **원래 색을 유지한 채 더 밝게** |
@@ -43,6 +44,8 @@ Data\*.def (레포 Data 폴더에 넣어 둔 경우) → Mods\<내 모드>\Data\
 
 json만 고치면 되고 다시 빌드할 필요는 없다. 게임을 다시 실행하면 적용된다.
 
+**숫자는 모두 큰따옴표로 감싼다.** 예: `"frame_ms": "25"` (아래 표에는 따옴표 없이 적었다)
+
 ### 공통
 
 | 키 | 기본값 | 뜻 |
@@ -73,6 +76,41 @@ json만 고치면 되고 다시 빌드할 필요는 없다. 게임을 다시 실
 | `grow_in` | 0 | `size_by_distance`일 때 1이면 새 링이 첫 프레임부터 제 크기까지 커지며 나타남 |
 | `shift_x` / `shift_y` | 0 / 0 | 링 줄 전체를 오른쪽 / 아래로 옮김(픽셀) |
 | `add_window_offset` | 0 | 1이면 옛 방식(전투 창 위치를 플러그인이 더함). HD에서 링이 오른쪽 아래로 밀려 나와 0이 기본 |
+
+### 방해광선 `disrupting_ray`
+
+히어로즈2의 방해광선은 두 단계다 (히2를 다시 만든 fheroes2의 `_redrawActionDisruptingRaySpell`에서 확인).
+
+1. **링 줄:** 콜드레이와 같은 방식으로, 영웅 손에서 대상까지 24픽셀마다 링이 하나씩 25ms 간격으로 나타난다. 먼저 나온 링은 지워지지 않고 남아 있고, 손 쪽이 작고 대상 쪽이 크다.
+2. **출렁임:** 링이 다 사라지고, **맞은 부대의 그림만** 좌우로 물결치듯 약 1.5초(59장 × 25ms) 흔들린다. 흔들리는 폭은 최대 3픽셀, 물결 길이는 60픽셀이고, 그동안 부대 숫자는 숨긴다. 폭발 그림은 없다.
+
+플러그인도 똑같이 한다. 앞에 서 있는 부대나 장애물에 가려진 부분은 가려진 채로 흔들리고, 다른 부대는 움직이지 않는다. 방어력이 깎이는 계산, 저항, 소리(`Disruptr.wav`), 메시지는 게임 그대로다.
+
+**링 그림.** `def`를 비워 두면 플러그인이 링을 직접 그리므로 **DEF를 만들지 않아도 된다.** 색·크기는 아래 값으로 바꾼다. 히2의 그림을 쓰고 싶으면 히2 `DISRRAY.ICN`의 프레임(작은 것 → 큰 것 순서)을 콜드레이 링과 같은 방법으로 DEF로 만들어 `Data\`에 넣고, `"def": "DisrRay.def"`처럼 이름을 적는다. 그 DEF를 못 읽으면 플러그인이 그린 링이 대신 나온다.
+
+| 키 | 기본값 | 뜻 |
+|---|---|---|
+| `enabled` | 1 | 0이면 원래 방해광선 |
+| `spells` | `"47"` | 이 방식으로 바꿀 마법 번호들. 게임이 화살·광선을 날리는 마법만 해당된다 |
+| `def` | `""` | 링 DEF 이름. 비우면 플러그인이 직접 그림 |
+| `ring_spacing` | 24 | 링 사이 간격(픽셀) |
+| `frame_ms` | 25 | 링이 하나씩 나오는 시간(ms). 전투 속도에 따라 줄어든다 |
+| `end_hold` | 2 | 마지막 링이 나온 뒤 줄 전체가 남아 있는 화면 수 |
+| `ring_color` | `"170, 70, 255"` | (직접 그릴 때) 링 색: 빨강, 초록, 파랑 (0~255) |
+| `ring_size_start` / `ring_size_end` | 12 / 56 | (직접 그릴 때) 손 쪽 / 대상 쪽 링의 지름(픽셀) |
+| `ring_flatness` | 45 | (직접 그릴 때) 링을 비스듬히 본 정도(%). 100이면 동그란 링 |
+| `ring_thickness` | 3 | (직접 그릴 때) 선 굵기(픽셀) |
+| `ring_alpha` | 85 | (직접 그릴 때) 불투명도(%) |
+| `wobble` | 1 | 0이면 부대가 출렁이지 않고, 원래 폭발 그림이 나옴 |
+| `wobble_frames` | 60 | 출렁이는 화면 수 |
+| `wobble_frame_ms` | 25 | 한 화면의 시간(ms). 전투 속도에 따라 줄어든다 |
+| `wobble_amplitude` | 3 | 좌우로 흔들리는 폭(픽셀). 더 잘 보이게 하려면 5~6 |
+| `wobble_period` | 60 | 물결 마루 사이 거리(픽셀, 위아래 방향) |
+| `wobble_speed` | 40 | 물결이 흐르는 빠르기. 음수면 반대 방향 |
+| `hide_count` | 1 | 출렁이는 동안 부대 숫자를 숨김 |
+| `play_original` | 0 | 1이면 출렁임 다음에 원래 폭발 그림도 보여 줌 |
+| `skip_start`, `spawn_every`, `rings_per_step`, `ring_life`, `shift_x`, `shift_y` | 0, 1, 1, 0, 0, 0 | 콜드레이와 같음 |
+| `transparent`, `mirror_left`, `size_by_distance`, `grow_in`, `add_window_offset` | 0, 0, 1, 0, 0 | 콜드레이와 같음 (DEF를 쓸 때만) |
 
 ### 번개 `lightning`
 
@@ -155,13 +193,16 @@ json만 고치면 되고 다시 빌드할 필요는 없다. 게임을 다시 실
 ```
 castSpell 0x5A0140 calls: shootAnimatedMissile 3, spellEffect N, showMassSpell N; doBolt known
 cold ray: on, spells 16
+disrupting ray: on, spells 47
 lightning: on, spells 17
 death ripple: on, spells 24
 clone colours: on (drawToBuffer calls AdjustHSV 2 times), hue -1, saturation 80, brightness 170
 luck rainbow: on
+disrupting ray: the target ripples
 ```
 
 - `off`가 있으면 그 기능은 이 실행 파일과 맞지 않아 꺼진 것이다.
+- 방해광선을 처음 쓰면 `disrupting ray: the target at 560,285 ripples, 59 pictures, 3423 pixels of it found`처럼 남는다. `0 pixels`면 다른 모드가 부대를 다른 방법으로 그리는 것이고, 그때는 출렁임 대신 원래 폭발 그림이 나온다.
 - 처음 몇 번은 실제로 그린 위치가 남는다. 무지개는
   `luck rainbow: stack at 215,330 (side 0), lands at 215,305, from the top, right, ... battlefield at 0,0 of the buffer (background matches: corner 180, window 12 of 230)`
   처럼 남는다. 무지개·물결이 엉뚱한 곳에 그려지면 이 줄을 알려 주면 맞출 수 있다.
@@ -173,13 +214,15 @@ luck rainbow: on
 | 훅 (HiHook SPLICE) | 주소 | 바꾸는 것 |
 |---|---|---|
 | `castSpell` | 0x5A0140 | 마법 번호·시전자 종류·진영 기록 |
-| `shootAnimatedMissile` | 0x467990 | 콜드레이: 화살 대신 링 줄 (같은 시작·끝 좌표) |
-| `spellEffect(효과, 부대, …)` | 0x4963C0 | 번개: 효과 1(체인 첫 줄기는 37) 대신 `doBolt`(0x5A5F30)로 손→대상 번개. 행운: 효과 18을 castSpell 밖에서 재생할 때 무지개 |
+| `shootAnimatedMissile` | 0x467990 | 콜드레이·방해광선: 화살 대신 링 줄 (같은 시작·끝 좌표). 방해광선은 이어서 대상 부대를 출렁이게 함 |
+| `army::drawToBuffer(x, y, 숫자만)` | 0x43DE60 | 방해광선: 출렁이는 동안 그 부대가 그려진 픽셀만 줄마다 옆으로 옮김 |
+| `spellEffect(효과, 부대, …)` | 0x4963C0 | 번개: 효과 1(체인 첫 줄기는 37) 대신 `doBolt`(0x5A5F30)로 손→대상 번개. 행운: 효과 18을 castSpell 밖에서 재생할 때 무지개. 방해광선: 출렁임이 끝난 뒤의 폭발 그림을 생략 |
 | `showMassSpell` | 0x5A6AD0 | 죽음의 물결: 원래 함수 전에 화면 물결 |
 | `TPalette16::AdjustHSV` | 0x523040 | 복제: 값이 (0.67, 1, 2, 2)인 호출만 설정 값으로 바꿈 |
 
 - 손 위치: `castSpell`과 같은 계산. 왼쪽 영웅 `(castX - 43, castY - 19)`, 오른쪽 영웅 `(영웅 DEF 폭 - castX + 693, castY - 19)`. `castX/castY`는 전투 영웅 표(0x5A051B의 `mov eax,[edx+표]`로 찾음)에서 읽는다. 부대가 시전하면 그 부대 가운데.
 - 링은 게임의 마법 애니메이션 그리기 함수(0x47BA90)로, 게임과 똑같이 화면 버퍼 전체와 전장 좌표로 그린다. HD 모드는 게임 그림처럼 전투 창 위치로 옮겨 준다(`add_window_offset` 참고).
+- 출렁임: 게임이 그 부대를 그리기 **직전의 화면**을 보관했다가, 그린 뒤 달라진 픽셀(= 부대와 그림자)을 골라 `폭 × sin(2π × y / 60 − 0.4 × 장수)`만큼 옆으로 옮겨 다시 놓는다. 게임의 그리는 순서 안에서 하므로 앞뒤 관계가 그대로다. 숫자는 그 한 번의 호출 동안만 부대의 "이동 중" 표시(army+0x30)를 켜서 게임이 그리지 않게 한다.
 - 행운: `army::checkLuck`(근접·원거리 공격 안에 인라인)이 `spellEffect(18, 공격 부대, 100, false)`를 부른다. 행운 마법(포춘)도 같은 18번을 쓰지만 castSpell 안에서 부르므로 구분된다. 무지개 곡선 수식은 fheroes2의 `Battle::Interface::RedrawActionLuck`(원작 측정값)을 따랐고, 코드에 수식을 주석으로 적어 두었다.
 - 물결과 무지개는 플러그인이 화면 버퍼의 픽셀을 직접 고친다. HD에서 전장이 버퍼의 어디에 있는지(버퍼 모서리인지, 전투 창 위치인지)는 추측하지 않고 매번 확인한다: 게임이 전장을 막 그린 직후 깨끗한 배경 그림(`combatManager+0x53B0`, H3API `drawBuffer`)과 화면 버퍼를 여러 점에서 비교해 더 많이 같은 쪽을 쓴다. 화면 갱신은 두 위치 모두에 한다(콜드레이의 `ShowCorner`와 같음).
 - 복제 색: `army::drawToBuffer`(0x43DE60)가 복제 부대의 팔레트를 `AdjustHSV(0.67, 1.0, 2.0, 2.0)`로 바꾼다(0.67 = 파란 색상, 1.0 = 완전히 그 색으로, 2.0 = 채도·밝기 2배). `palette.obj`는 ERA가 디컴파일보다 0x4F0 높다(H3API의 0x522B40·0x522BC0·0x522DD0 등이 같은 차이).

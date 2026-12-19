@@ -5,7 +5,7 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 19, hooks 131071, resist sites 9, spell damage sites 11 (first-turn BG1 is 0 = off unless a
+;   Expected: version 20, hooks 131071, resist sites 9, spell damage sites 11 (first-turn BG1 is 0 = off unless a
 ;   script turns it on). The AI and spell damage parts are connected at the start of the first battle;
 ;   MvBattleErm.log (next to the game's exe) lists every place the plugin hooks there, what it found and which
 ;   parts are on. Creature and stack abilities are in the MV_StackAbility plugin (mv_stack_ability_examples.erm).
@@ -65,7 +65,7 @@ ZVSE2
 
 ; Example 9 (off): only the real resist rolls of cast spells (MR replacement).
 *?FU(MVB_OnSpellResist);
-*!IF:M^Spell %x1 on stack %x2: resisted %x3 (chance %x4%%, roll %x5)^;
+*!IF:M^Spell %x1 on stack %x2: resisted %x3 (chance %x4 percent, roll %x5)^;
 ; force Blind (62) to be resisted:
 *!VRx3&x1=62:S1;
 
@@ -228,11 +228,14 @@ ZVSE2
 ; stack 0: no damage from death clouds in this battle
 *!FU(MVB_SetStackAreaShotDamage):P0/1/3/0;
 
+;   Texts for !!IF:L must not hold the percent sign itself (the battle log reads it as a format sign and prints
+;   garbage), so these examples write the word.
+
 ; Example 23b (off): at the start of every turn, what stack 21 takes from a fireball now: on the aimed hex / around it.
 ;   0 around it = immune (Phoenix and others with "immune to fire spells", through Combat_MVStackActions).
 *?FU(MVB_OnTurnStart);
 *!FU(MVB_GetStackAreaShotDamage):P21/0/?y1/?y2;
-*!IF:L^Stack 21: fireball %y1%% on the aimed hex, %y2%% around it^;
+*!IF:L^Stack 21: fireball %y1 percent on the aimed hex, %y2 percent around it^;
 
 ; Example 24 (off): where the damage of an attack comes from. For every real attack: base damage, all bonuses in % of
 ;   the base (attack over defence, Archery or Offense, hatred...), then what is left after all reductions in %
@@ -247,4 +250,4 @@ ZVSE2
 *!VRy3:Sx3;
 *!VRy3:*100;
 *!VRy3::y2;
-*!IF:L^%x1 hits %x2: base %x5, bonuses +%y1%%, then %y3%% left = %x3 (shot %x7, distance %x8, luck %x10)^;
+*!IF:L^%x1 hits %x2: base %x5, bonuses +%y1 percent, %y3 percent of it left = %x3 (shot %x7, luck %x10)^;

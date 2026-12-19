@@ -18,6 +18,14 @@
 //                                   The rings are drawn the way the game draws its own battle pictures (whole
 //                                   screen buffer, battlefield coordinates), so HD mod moves them with the combat
 //                                   window exactly as it moves the game's pictures (see DrawRing).
+//   Disrupting Ray                  The game flies one sprite to the target (shootAnimatedMissile as well) and plays
+//                                   a burst on it. Heroes II, as the fheroes2 project has it
+//                                   (Battle::Interface::_redrawActionDisruptingRaySpell): the same kind of ring row as
+//                                   Cold Ray with its own picture (a ring every 24 pixels, every 25 ms, none of them
+//                                   taken away until the row is complete); then the picture of the target itself
+//                                   ripples from side to side for 59 pictures, its creature count hidden. The rings
+//                                   come from a DEF, or the plugin draws them itself (see PlayDrawnRings); the
+//                                   ripple is done while the game draws the stack (see DrawStackHook).
 //   Lightning Bolt                  The game drops a lightning sprite on the target from above
 //                                   (combatManager::spellEffect(1, target, 10, false)). The plugin draws a bolt
 //                                   from the caster's hand to the target with the game's own bolt routine
@@ -39,6 +47,8 @@
 //                  creature caster, the middle of the acting stack;
 //   the hero plays its casting frames, then the spell's own arm of the switch:
 //     SPELL_ICE_BOLT:       shootAnimatedMissile(castX, castY, target->midX(), target->midY(), 5, angles, sprites)
+//     SPELL_DISRUPTING_RAY: shootAnimatedMissile(castX, castY, target->midX(), target->midY(), 1, angles, sprites),
+//                           less defence, spellEffect(the spell's own effect, target, 100, false)
 //     SPELL_LIGHTNING_BOLT: spellEffect(1, target, 10, false)            (also SPELL_TITANS_LIGHTNING_BOLT)
 //     SPELL_DEATH_RIPPLE:   damage to every stack, then showMassSpell(effected, effect, true)
 //   chainLightning (SPELL_CHAIN_LIGHTNING) strikes its first target with spellEffect(37, target, 0, false).
@@ -102,6 +112,8 @@ constexpr UINT CM_FINISHED = 0x132F8;
 constexpr UINT CM_DLG = 0x132FC;
 constexpr UINT CM_VISIBLE = 0x13300;      // drawFrame draws nothing while this is 0
 constexpr UINT ARMY_BYTES = 0x548;
+constexpr UINT ST_MOVING = 0x30;     // army: BOOL8, true while it flies or walks: drawToBuffer leaves the count out
+constexpr UINT ST_COUNT = 0x4C;      // army: creatures alive
 constexpr UINT ST_SIDE = 0xF4;       // army: side, 0 = attacker, 1 = defender
 constexpr INT32 SIDE_STACKS = 21;
 constexpr UINT HERO_ID = 0x1A;
@@ -180,6 +192,35 @@ struct ColdRaySettings
     INT32 shiftY = 0;             // pixels, moves the whole row down (up when negative)
 };
 
+// Disrupting Ray: the ring row of Cold Ray with other values, then the target ripples.
+struct DisruptingSettings
+{
+    ColdRaySettings ray; // def empty: the plugin draws the rings itself
+    INT32 red = 170, green = 70, blue = 255; // its own rings
+    INT32 sizeStart = 12;  // pixels across, the ring at the hand
+    INT32 sizeEnd = 56;    // the ring at the target
+    INT32 flatness = 45;   // % of that size along the ray (100 = round)
+    INT32 thickness = 3;   // pixels
+    INT32 alpha = 85;      // % opacity
+    BOOL wobble = TRUE;
+    INT32 wobbleFrames = 60;   // Heroes II: pictures 1 .. 59
+    INT32 wobbleFrameMs = 25;
+    INT32 wobbleAmplitude = 3; // pixels to each side
+    INT32 wobblePeriod = 60;   // pixels from one crest to the next, downwards
+    INT32 wobbleSpeed = 40;    // hundredths of a radian the wave moves per picture
+    BOOL hideCount = TRUE;
+    BOOL playOriginal = FALSE; // also the game's burst on the target afterwards
+
+    DisruptingSettings()
+    {
+        ray.def[0] = 0;
+        ray.spacing = 24;
+        ray.frameMs = 25;
+        ray.endHold = 2;
+        ray.mirrorLeft = FALSE;
+    }
+};
+
 struct LightningSettings
 {
     BOOL enabled = TRUE;
@@ -250,6 +291,7 @@ struct Settings
     INT32 handOffsetX = 0; // towards the enemy
     INT32 handOffsetY = 0; // down
     ColdRaySettings coldRay;
+    DisruptingSettings disrupting;
     LightningSettings lightning;
     RippleSettings ripple;
     CloneSettings clone;
@@ -328,30 +370,69 @@ void ReadText(const char *key, char *target, size_t size)
         std::snprintf(target, size, "%s", text);
 }
 
+// "170, 70, 255": red, green, blue.
+void ReadColour(const char *key, INT32 &red, INT32 &green, INT32 &blue)
+{
+    SpellList numbers; // the same "numbers in a text" reader
+    ReadSpells(key, numbers, "");
+    if (numbers.ids.size() != 3)
+        return;
+    red = Limit(numbers.ids[0], 0, 255);
+    green = Limit(numbers.ids[1], 0, 255);
+    blue = Limit(numbers.ids[2], 0, 255);
+}
+
+// The settings of a row of rings (cold_ray, disrupting_ray).
+void LoadRingRow(const char *section, ColdRaySettings &c, const char *spells)
+{
+    char key[96];
+    const auto name = [&key, section](const char *last) {
+        std::snprintf(key, sizeof(key), "%s.%s", section, last);
+        return static_cast<const char *>(key);
+    };
+    ReadBool(name("enabled"), c.enabled);
+    ReadSpells(name("spells"), c.spells, spells);
+    ReadText(name("def"), c.def, sizeof(c.def));
+    ReadInt(name("ring_spacing"), c.spacing, 4, 400);
+    ReadInt(name("skip_start"), c.skipStart, 0, 400);
+    ReadInt(name("spawn_every"), c.spawnEvery, 1, 20);
+    ReadInt(name("rings_per_step"), c.ringsPerStep, 1, 20);
+    ReadInt(name("frame_ms"), c.frameMs, 0, 1000);
+    ReadInt(name("ring_life"), c.ringLife, 0, 200);
+    ReadInt(name("end_hold"), c.endHold, 0, 100);
+    ReadBool(name("transparent"), c.transparent);
+    ReadBool(name("mirror_left"), c.mirrorLeft);
+    ReadBool(name("size_by_distance"), c.sizeByDistance);
+    ReadBool(name("grow_in"), c.growIn);
+    ReadBool(name("add_window_offset"), c.addWindowOffset);
+    ReadInt(name("shift_x"), c.shiftX, -1000, 1000);
+    ReadInt(name("shift_y"), c.shiftY, -1000, 1000);
+}
+
 void Settings::Load()
 {
     ReadBool("spell_effects.enabled", enabled);
     ReadInt("spell_effects.hand_offset_x", handOffsetX, -200, 200);
     ReadInt("spell_effects.hand_offset_y", handOffsetY, -200, 200);
 
-    ColdRaySettings &c = coldRay;
-    ReadBool("spell_effects.cold_ray.enabled", c.enabled);
-    ReadSpells("spell_effects.cold_ray.spells", c.spells, "16");
-    ReadText("spell_effects.cold_ray.def", c.def, sizeof(c.def));
-    ReadInt("spell_effects.cold_ray.ring_spacing", c.spacing, 4, 400);
-    ReadInt("spell_effects.cold_ray.skip_start", c.skipStart, 0, 400);
-    ReadInt("spell_effects.cold_ray.spawn_every", c.spawnEvery, 1, 20);
-    ReadInt("spell_effects.cold_ray.rings_per_step", c.ringsPerStep, 1, 20);
-    ReadInt("spell_effects.cold_ray.frame_ms", c.frameMs, 0, 1000);
-    ReadInt("spell_effects.cold_ray.ring_life", c.ringLife, 0, 200);
-    ReadInt("spell_effects.cold_ray.end_hold", c.endHold, 0, 100);
-    ReadBool("spell_effects.cold_ray.transparent", c.transparent);
-    ReadBool("spell_effects.cold_ray.mirror_left", c.mirrorLeft);
-    ReadBool("spell_effects.cold_ray.size_by_distance", c.sizeByDistance);
-    ReadBool("spell_effects.cold_ray.grow_in", c.growIn);
-    ReadBool("spell_effects.cold_ray.add_window_offset", c.addWindowOffset);
-    ReadInt("spell_effects.cold_ray.shift_x", c.shiftX, -1000, 1000);
-    ReadInt("spell_effects.cold_ray.shift_y", c.shiftY, -1000, 1000);
+    LoadRingRow("spell_effects.cold_ray", coldRay, "16");
+
+    DisruptingSettings &d = disrupting;
+    LoadRingRow("spell_effects.disrupting_ray", d.ray, "47");
+    ReadColour("spell_effects.disrupting_ray.ring_color", d.red, d.green, d.blue);
+    ReadInt("spell_effects.disrupting_ray.ring_size_start", d.sizeStart, 2, 300);
+    ReadInt("spell_effects.disrupting_ray.ring_size_end", d.sizeEnd, 2, 300);
+    ReadInt("spell_effects.disrupting_ray.ring_flatness", d.flatness, 5, 100);
+    ReadInt("spell_effects.disrupting_ray.ring_thickness", d.thickness, 1, 30);
+    ReadInt("spell_effects.disrupting_ray.ring_alpha", d.alpha, 5, 100);
+    ReadBool("spell_effects.disrupting_ray.wobble", d.wobble);
+    ReadInt("spell_effects.disrupting_ray.wobble_frames", d.wobbleFrames, 2, 400);
+    ReadInt("spell_effects.disrupting_ray.wobble_frame_ms", d.wobbleFrameMs, 0, 1000);
+    ReadInt("spell_effects.disrupting_ray.wobble_amplitude", d.wobbleAmplitude, 0, 50);
+    ReadInt("spell_effects.disrupting_ray.wobble_period", d.wobblePeriod, 4, 1000);
+    ReadInt("spell_effects.disrupting_ray.wobble_speed", d.wobbleSpeed, -300, 300);
+    ReadBool("spell_effects.disrupting_ray.hide_count", d.hideCount);
+    ReadBool("spell_effects.disrupting_ray.play_original", d.playOriginal);
 
     LightningSettings &l = lightning;
     ReadBool("spell_effects.lightning.enabled", l.enabled);
@@ -770,6 +851,7 @@ struct CastContext
     INT32 spell = -1;
     INT32 casterKind = CASTER_HERO;
     INT32 side = 0;
+    const H3CombatCreature *rippled = nullptr; // the stack Disrupting Ray has just made ripple
 };
 
 CastContext cast;
@@ -873,51 +955,16 @@ bool CasterPoint(H3CombatManager *combat, INT32 &x, INT32 &y)
 }
 
 // ------------------------------------------------------------------------------------------------
-// Cold Ray: a row of rings
+// Cold Ray, Disrupting Ray: a row of rings
 // ------------------------------------------------------------------------------------------------
 struct Point
 {
     INT32 x, y;
 };
 
-bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
+// Ring centres from the hand to the target, both ends included, about `spacing` apart.
+std::vector<Point> RingCentres(const ColdRaySettings &s, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
 {
-    const ColdRaySettings &s = settings.coldRay;
-    char text[384];
-    H3LoadedDef *def = H3LoadedDef::Load(s.def);
-    if (!def)
-    {
-        std::snprintf(text, sizeof(text), "cold ray: DEF \"%s\" not found, the game's own missile is shown", s.def);
-        LogOnce(2, "ColdRay", text);
-        return false;
-    }
-    const INT32 frames = GroupFrames(def, 0);
-    Area area;
-    if (frames <= 0 || !BattlefieldArea(combat, area))
-    {
-        std::snprintf(text, sizeof(text), "cold ray: DEF \"%s\" has no frames in group 0 or the screen is not known",
-                      s.def);
-        LogOnce(4, "ColdRay", text);
-        def->Dereference();
-        return false;
-    }
-    ScreenBuffer screen;
-    const bool haveScreen = GameScreen(screen);
-    const bool windowOffset = s.addWindowOffset != FALSE;
-    if (!windowOffset && !haveScreen)
-    {
-        LogOnce(32, "ColdRay", "cold ray: the screen buffer is not known, the game's own missile is shown");
-        def->Dereference();
-        return false;
-    }
-
-    // Moves the whole row (cold_ray.shift_x / shift_y), for fine tuning.
-    fromX += s.shiftX;
-    toX += s.shiftX;
-    fromY += s.shiftY;
-    toY += s.shiftY;
-
-    // Ring centres from the hand to the target, both ends included, about `spacing` apart.
     const double dx = double(toX - fromX);
     const double dy = double(toY - fromY);
     const double distance = std::sqrt(dx * dx + dy * dy);
@@ -934,6 +981,48 @@ bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, I
             rings.push_back(Point{fromX + Round(dx * part), fromY + Round(dy * part)});
         }
     }
+    return rings;
+}
+
+// The rings of a DEF. `what` names the effect in the log, `logBits` is the first of its LogOnce bits.
+bool PlayRingRow(H3CombatManager *combat, const ColdRaySettings &s, LPCSTR what, UINT logBits, INT32 fromX,
+                 INT32 fromY, INT32 toX, INT32 toY)
+{
+    char text[384];
+    H3LoadedDef *def = H3LoadedDef::Load(s.def);
+    if (!def)
+    {
+        std::snprintf(text, sizeof(text), "%s: DEF \"%s\" not found, not used", what, s.def);
+        LogOnce(logBits, "RingRow", text);
+        return false;
+    }
+    const INT32 frames = GroupFrames(def, 0);
+    Area area;
+    if (frames <= 0 || !BattlefieldArea(combat, area))
+    {
+        std::snprintf(text, sizeof(text), "%s: DEF \"%s\" has no frames in group 0 or the screen is not known", what,
+                      s.def);
+        LogOnce(logBits << 1, "RingRow", text);
+        def->Dereference();
+        return false;
+    }
+    ScreenBuffer screen;
+    const bool haveScreen = GameScreen(screen);
+    const bool windowOffset = s.addWindowOffset != FALSE;
+    if (!windowOffset && !haveScreen)
+    {
+        std::snprintf(text, sizeof(text), "%s: the screen buffer is not known", what);
+        LogOnce(logBits << 2, "RingRow", text);
+        def->Dereference();
+        return false;
+    }
+
+    // Moves the whole row (shift_x / shift_y), for fine tuning.
+    fromX += s.shiftX;
+    toX += s.shiftX;
+    fromY += s.shiftY;
+    toY += s.shiftY;
+    const std::vector<Point> rings = RingCentres(s, fromX, fromY, toX, toY);
 
     const INT32 count = INT32(rings.size());
     const bool byDistance = s.sizeByDistance != FALSE;
@@ -961,9 +1050,9 @@ bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, I
     const INT32 halfH = def->heightDEF / 2;
 
     std::snprintf(text, sizeof(text),
-                  "cold ray: spell %d, %d rings of \"%s\" (%d frames, %dx%d) from %d,%d to %d,%d; combat window at "
+                  "%s: spell %d, %d rings of \"%s\" (%d frames, %dx%d) from %d,%d to %d,%d; combat window at "
                   "%d,%d, screen %dx%d; %s; %s",
-                  cast.spell, count, s.def, frames, INT32(def->widthDEF), INT32(def->heightDEF), fromX, fromY, toX,
+                  what, cast.spell, count, s.def, frames, INT32(def->widthDEF), INT32(def->heightDEF), fromX, fromY, toX,
                   toY, area.left + area.shiftX, area.top + area.shiftY, haveScreen ? screen.width : 0,
                   haveScreen ? screen.height : 0,
                   windowOffset ? "window position added by the plugin" : "drawn like the game",
@@ -1004,6 +1093,259 @@ bool PlayColdRay(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, I
     Redraw(combat, 1, 0, 0);
     def->Dereference();
     return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Disrupting Ray: rings without a DEF
+// ------------------------------------------------------------------------------------------------
+struct RingPixel
+{
+    INT16 x, y;   // battlefield coordinates
+    UINT16 alpha; // 0 .. 256
+    UINT8 light;  // 0 .. 255: how far from the ring's colour towards white
+};
+
+// One ring seen at an angle: an ellipse across the ray (dirX, dirY = the way the ray goes), bright in the middle of
+// its line, soft at the edges.
+void AddRing(std::vector<RingPixel> &out, const DisruptingSettings &s, const Point &centre, double size, double dirX,
+             double dirY)
+{
+    const double across = (std::max)(1.0, size / 2.0);
+    const double along = (std::max)(1.0, across * double(s.flatness) / 100.0);
+    const double half = double(s.thickness) / 2.0;
+    const INT32 reach = INT32(across + half + 2.0);
+    for (INT32 y = -reach; y <= reach; ++y)
+        for (INT32 x = -reach; x <= reach; ++x)
+        {
+            const double u = (double(x) * dirX + double(y) * dirY) / along;
+            const double v = (double(y) * dirX - double(x) * dirY) / across;
+            const double d = std::sqrt(u * u + v * v);
+            if (d < 1e-6)
+                continue;
+            // Distance to the ellipse: |d - 1| over the steepness of d there.
+            const double slope = std::sqrt(u * u / (along * along) + v * v / (across * across)) / d;
+            const double distance = std::fabs(d - 1.0) / slope;
+            const double cover = (std::min)(1.0, half + 0.5 - distance);
+            if (cover <= 0.0)
+                continue;
+            RingPixel pixel;
+            pixel.x = INT16(centre.x + x);
+            pixel.y = INT16(centre.y + y);
+            pixel.alpha = UINT16(Limit(Round(cover * double(s.alpha) * 2.56), 0, 256));
+            pixel.light = UINT8(Limit(Round((1.0 - distance / (half + 0.5)) * 110.0), 0, 255));
+            out.push_back(pixel);
+        }
+}
+
+// The ring row of PlayRingRow, drawn by the plugin: the same places and times, the size of a ring by its place.
+bool PlayDrawnRings(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
+{
+    const DisruptingSettings &s = settings.disrupting;
+    const ColdRaySettings &r = s.ray;
+    fromX += r.shiftX;
+    toX += r.shiftX;
+    fromY += r.shiftY;
+    toY += r.shiftY;
+    const std::vector<Point> centres = RingCentres(r, fromX, fromY, toX, toY);
+    const INT32 count = INT32(centres.size());
+    const double dx = double(toX - fromX);
+    const double dy = double(toY - fromY);
+    const double distance = std::sqrt(dx * dx + dy * dy);
+    const double dirX = distance > 0.0 ? dx / distance : 1.0;
+    const double dirY = distance > 0.0 ? dy / distance : 0.0;
+
+    std::vector<RingPixel> pixels;
+    std::vector<size_t> ends; // pixels of ring i: ends[i - 1] .. ends[i]
+    for (INT32 i = 0; i < count; ++i)
+    {
+        const double part = count > 1 ? double(i) / double(count - 1) : 1.0;
+        AddRing(pixels, s, centres[size_t(i)], s.sizeStart + (s.sizeEnd - s.sizeStart) * part, dirX, dirY);
+        ends.push_back(pixels.size());
+    }
+
+    Redraw(combat, 0, r.frameMs, 1);
+    BattleCanvas canvas;
+    if (!FindBattleCanvas(combat, canvas))
+    {
+        LogOnce(0x800, "Disrupting", "disrupting ray: the screen layout is not known, the game's own ray is shown");
+        return false;
+    }
+    UINT colour[256];
+    for (INT32 i = 0; i < 256; ++i)
+        colour[i] = MakeColour(s.red + (255 - s.red) * i / 255, s.green + (255 - s.green) * i / 255,
+                               s.blue + (255 - s.blue) * i / 255, canvas.pixelSize);
+
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  "disrupting ray: spell %d, %d rings drawn by the plugin from %d,%d to %d,%d; battlefield at %d,%d of "
+                  "the buffer (background matches: corner %d, window %d of %d)",
+                  cast.spell, count, fromX, fromY, toX, toY, canvas.offsetX, canvas.offsetY, canvas.matchesCorner,
+                  canvas.matchesWindow, canvas.samples);
+    LogPlay(text);
+
+    const INT32 total = ((count - 1) / r.ringsPerStep) * r.spawnEvery + 1 + r.endHold;
+    for (INT32 t = 0; t < total; ++t)
+    {
+        if (t > 0)
+            Redraw(combat, 0, r.frameMs, 1);
+        for (INT32 i = 0; i < count; ++i)
+        {
+            const INT32 age = t - (i / r.ringsPerStep) * r.spawnEvery;
+            if (age < 0)
+                break;
+            if (r.ringLife > 0 && age >= r.ringLife)
+                continue;
+            for (size_t k = i ? ends[size_t(i) - 1] : 0; k < ends[size_t(i)]; ++k)
+            {
+                const RingPixel &p = pixels[k];
+                if (p.x < canvas.left || p.x >= canvas.right || p.y < canvas.top || p.y >= canvas.bottom)
+                    continue;
+                UINT8 *at = canvas.base + p.y * canvas.pitch + p.x * canvas.pixelSize;
+                WritePixel(at, canvas.pixelSize,
+                           Blend(ReadPixel(at, canvas.pixelSize), colour[p.light], p.alpha, canvas.pixelSize));
+            }
+        }
+        ShowBattlefield(combat);
+    }
+    Redraw(combat, 1, 0, 0);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Disrupting Ray: the target ripples
+// ------------------------------------------------------------------------------------------------
+// Heroes II (fheroes2, createRippleEffect): row y of the creature's picture is moved sideways by
+//   amplitude * sin(2 pi y / 60 - 0.4 * picture),  amplitude = min(picture, 60 - picture) / 3, at most 3 pixels.
+// The battlefield is drawn anew for every picture. While the game draws the target (army::drawToBuffer), the plugin
+// keeps the pixels that were there before, lets the game draw, takes every pixel that changed as the creature (its
+// shadow and outline too) and puts it back moved. So stacks, obstacles and walls in front of the target stay in front.
+struct Wobble
+{
+    const H3CombatCreature *target = nullptr; // nullptr = nothing ripples
+    BattleCanvas canvas;
+    INT32 amplitude = 0;
+    double phase = 0.0;
+    INT32 moved = 0; // pixels of the creature in the last picture
+};
+Wobble wobble;
+
+constexpr INT32 WOBBLE_LEFT = 300, WOBBLE_RIGHT = 300, WOBBLE_UP = 320, WOBBLE_DOWN = 160; // around drawToBuffer's x, y
+
+// army::drawToBuffer(x, y, numBoxOnly)
+void __stdcall DrawStackHook(HiHook *hook, H3CombatCreature *stack, INT32 x, INT32 y, INT32 numBoxOnly)
+{
+    if (!stack || stack != wobble.target)
+    {
+        THISCALL_4(void, hook->GetDefaultFunc(), stack, x, y, numBoxOnly);
+        return;
+    }
+    const bool hideCount = settings.disrupting.hideCount != FALSE;
+    if (numBoxOnly)
+    {
+        if (!hideCount)
+            THISCALL_4(void, hook->GetDefaultFunc(), stack, x, y, numBoxOnly);
+        return;
+    }
+    const BattleCanvas &c = wobble.canvas;
+    const INT32 left = (std::max)(x - WOBBLE_LEFT, c.left), right = (std::min)(x + WOBBLE_RIGHT, c.right);
+    const INT32 top = (std::max)(y - WOBBLE_UP, c.top), bottom = (std::min)(y + WOBBLE_DOWN, c.bottom);
+    const INT32 width = right - left, height = bottom - top, size = c.pixelSize;
+    static std::vector<UINT8> before;
+    const size_t rowBytes = width > 0 ? size_t(width) * size : 0;
+    UINT8 *const corner = c.base + top * c.pitch + left * size;
+    if (width > 0 && height > 0)
+    {
+        before.resize(rowBytes * size_t(height));
+        for (INT32 row = 0; row < height; ++row)
+            std::memcpy(&before[row * rowBytes], corner + row * c.pitch, rowBytes);
+    }
+
+    UINT8 &moving = Field<UINT8>(stack, ST_MOVING);
+    const UINT8 wasMoving = moving;
+    if (hideCount)
+        moving = 1; // only for this call: the game draws no creature count on a moving stack
+    THISCALL_4(void, hook->GetDefaultFunc(), stack, x, y, numBoxOnly);
+    moving = wasMoving;
+
+    if (width <= 0 || height <= 0)
+        return;
+    static std::vector<UINT8> drawn;
+    drawn.resize(rowBytes);
+    for (INT32 row = 0; row < height; ++row)
+    {
+        UINT8 *const line = corner + row * c.pitch;
+        const UINT8 *const old = &before[row * rowBytes];
+        if (std::memcmp(line, old, rowBytes) == 0)
+            continue;
+        const INT32 shift = Round(double(wobble.amplitude) *
+                                  std::sin(2.0 * PI * double(top + row) / double(settings.disrupting.wobblePeriod) +
+                                           wobble.phase));
+        std::memcpy(&drawn[0], line, rowBytes);
+        std::memcpy(line, old, rowBytes);
+        for (INT32 column = 0; column < width; ++column)
+        {
+            const UINT value = ReadPixel(&drawn[size_t(column) * size], size);
+            if (value == ReadPixel(old + column * size, size))
+                continue;
+            ++wobble.moved;
+            const INT32 to = column + shift;
+            if (to >= 0 && to < width)
+                WritePixel(line + to * size, size, value);
+        }
+    }
+}
+
+bool PlayWobble(H3CombatManager *combat, const H3CombatCreature *target)
+{
+    const DisruptingSettings &s = settings.disrupting;
+    Redraw(combat, 0, 0, 0);
+    if (!FindBattleCanvas(combat, wobble.canvas))
+    {
+        LogOnce(0x1000, "Disrupting", "disrupting ray: the screen layout is not known, the target does not ripple");
+        return false;
+    }
+    INT32 firstMoved = 0;
+    for (INT32 f = 1; f < s.wobbleFrames; ++f)
+    {
+        wobble.target = target;
+        // Grows over the first 15 % of the pictures and fades over the last 15 %: with 60 pictures and 3 pixels exactly
+        // the Heroes II values above.
+        const double nearEnd = double((std::min)(f, s.wobbleFrames - f)) / (0.15 * double(s.wobbleFrames));
+        wobble.amplitude = INT32((std::min)(1.0, nearEnd) * double(s.wobbleAmplitude) + 1e-6);
+        wobble.phase = -double(s.wobbleSpeed) / 100.0 * double(f);
+        wobble.moved = 0;
+        Redraw(combat, 0, s.wobbleFrameMs, 1);
+        wobble.target = nullptr;
+        if (f == 1)
+        {
+            firstMoved = wobble.moved;
+            char text[256];
+            std::snprintf(text, sizeof(text),
+                          "disrupting ray: the target at %d,%d ripples, %d pictures, %d pixels of it found; battlefield "
+                          "at %d,%d of the buffer",
+                          target->GetX(), target->GetY(), s.wobbleFrames - 1, firstMoved, wobble.canvas.offsetX,
+                          wobble.canvas.offsetY);
+            LogPlay(text);
+            if (!firstMoved)
+                break; // the stack is drawn some other way: do not wait for nothing
+        }
+        ShowBattlefield(combat);
+    }
+    Redraw(combat, 1, 0, 0);
+    return firstMoved > 0;
+}
+
+// The living stack whose middle is the point castSpell aims at (target->midX(), target->midY()).
+const H3CombatCreature *StackAtPoint(H3CombatManager *combat, INT32 x, INT32 y)
+{
+    for (INT32 i = 0; i < 2 * SIDE_STACKS; ++i)
+    {
+        const H3CombatCreature *stack = reinterpret_cast<const H3CombatCreature *>(
+            reinterpret_cast<UINT_PTR>(combat) + CM_STACKS + i * ARMY_BYTES);
+        if (Field<INT32>(stack, ST_COUNT) > 0 && stack->GetX() == x && stack->GetY() == y)
+            return stack;
+    }
+    return nullptr;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1349,6 +1691,7 @@ void __stdcall CastSpellHook(HiHook *hook, H3CombatManager *combat, INT32 spell,
     cast.spell = spell;
     cast.casterKind = casterKind;
     cast.side = combat ? Field<INT32>(combat, CM_CURRENT_SIDE) : 0;
+    cast.rippled = nullptr;
     THISCALL_7(void, hook->GetDefaultFunc(), combat, spell, hex, casterKind, hex2, mastery, power);
     cast = outer;
 }
@@ -1358,6 +1701,14 @@ bool WantsColdRay(H3CombatManager *combat)
     return cast.active && !busy && settings.coldRay.enabled && settings.coldRay.spells.Has(cast.spell) &&
            CanAnimate(combat);
 }
+
+bool WantsDisruptingRay(H3CombatManager *combat)
+{
+    const ColdRaySettings &ray = settings.disrupting.ray;
+    return cast.active && !busy && ray.enabled && ray.spells.Has(cast.spell) && CanAnimate(combat);
+}
+
+bool stackHookOn = false; // set by Install: army::drawToBuffer is hooked
 
 // combatManager::shootAnimatedMissile(startX, startY, destX, destY, nsprites, angles, fileNames)
 void __stdcall MissileHook(HiHook *hook, H3CombatManager *combat, INT32 startX, INT32 startY, INT32 destX,
@@ -1372,10 +1723,33 @@ void __stdcall MissileHook(HiHook *hook, H3CombatManager *combat, INT32 startX, 
         bool played;
         {
             BusyGuard guard;
-            played = PlayColdRay(combat, x, y, destX, destY);
+            played = PlayRingRow(combat, settings.coldRay, "cold ray", 0x10000, x, y, destX, destY);
         }
         if (played)
             return;
+    }
+    else if (WantsDisruptingRay(combat))
+    {
+        const DisruptingSettings &s = settings.disrupting;
+        INT32 x = startX;
+        INT32 y = startY;
+        if (IsHeroCaster(cast.casterKind))
+            ApplyHandOffset(cast.side, x, y);
+        BusyGuard guard;
+        const bool played =
+            (s.ray.def[0] && PlayRingRow(combat, s.ray, "disrupting ray", 0x100, x, y, destX, destY)) ||
+            PlayDrawnRings(combat, x, y, destX, destY);
+        if (!played)
+            THISCALL_8(void, hook->GetDefaultFunc(), combat, startX, startY, destX, destY, sprites, angles, fileNames);
+        if (s.wobble && stackHookOn)
+        {
+            const H3CombatCreature *target = StackAtPoint(combat, destX, destY);
+            if (!target)
+                LogOnce(0x2000, "Disrupting", "disrupting ray: no stack found at the end of the ray");
+            else if (PlayWobble(combat, target))
+                cast.rippled = target;
+        }
+        return;
     }
     THISCALL_8(void, hook->GetDefaultFunc(), combat, startX, startY, destX, destY, sprites, angles, fileNames);
 }
@@ -1403,6 +1777,13 @@ bool WantsRainbow(H3CombatManager *combat, INT32 effect, const H3CombatCreature 
 void __stdcall SpellEffectHook(HiHook *hook, H3CombatManager *combat, INT32 effect, H3CombatCreature *target,
                                INT32 delay, INT32 doWince)
 {
+    // Disrupting Ray: the ripple took the place of the burst the spell plays on its target.
+    if (cast.active && !busy && target && target == cast.rippled && !settings.disrupting.playOriginal &&
+        effect == INT32(H3Spell::Get()[cast.spell].animationIndex))
+    {
+        cast.rippled = nullptr;
+        return;
+    }
     if (WantsRainbow(combat, effect, target))
     {
         bool played;
@@ -1498,11 +1879,14 @@ void Install(PatcherInstance *patcher)
     Log("Init", text);
 
     const bool coldRay = settings.coldRay.enabled && missileCalls > 0;
+    const bool disrupting = settings.disrupting.ray.enabled && missileCalls > 0;
     const bool lightning = settings.lightning.enabled && effectCalls > 0 && boltKnown;
     lightningOn = lightning;
     const bool ripple = settings.ripple.enabled && massCalls > 0;
 
     LogSpells("cold ray", coldRay, settings.coldRay.spells, text, sizeof(text));
+    Log("Init", text);
+    LogSpells("disrupting ray", disrupting, settings.disrupting.ray.spells, text, sizeof(text));
     Log("Init", text);
     LogSpells("lightning", lightning, settings.lightning.spells, text, sizeof(text));
     Log("Init", text);
@@ -1524,14 +1908,21 @@ void Install(PatcherInstance *patcher)
     std::snprintf(text, sizeof(text), "luck rainbow: %s", rainbow ? "on" : "off");
     Log("Init", text);
 
-    if (!coldRay && !lightning && !ripple && !rainbow)
+    if (!coldRay && !disrupting && !lightning && !ripple && !rainbow)
         return;
     // Also for the rainbow alone: inside castSpell the Fortune animation belongs to the Fortune spell.
     patcher->WriteHiHook(CAST_SPELL, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(CastSpellHook));
-    if (coldRay)
+    if (coldRay || disrupting)
         patcher->WriteHiHook(SHOOT_ANIMATED_MISSILE, SPLICE_, EXTENDED_, THISCALL_,
                              reinterpret_cast<void *>(MissileHook));
-    if (lightning || rainbow)
+    // The stack's drawing, for the ripple. A function starts with "push ebp", or with a jump: another plugin's hook.
+    if (disrupting && settings.disrupting.wobble && effectCalls > 0 &&
+        (ByteAt(DRAW_STACK) == 0x55 || ByteAt(DRAW_STACK) == 0xE9))
+        stackHookOn = patcher->WriteHiHook(DRAW_STACK, SPLICE_, EXTENDED_, THISCALL_,
+                                           reinterpret_cast<void *>(DrawStackHook)) != nullptr;
+    if (disrupting)
+        Log("Init", stackHookOn ? "disrupting ray: the target ripples" : "disrupting ray: no ripple on the target");
+    if (lightning || rainbow || stackHookOn)
         patcher->WriteHiHook(SPELL_EFFECT_ON_STACK, SPLICE_, EXTENDED_, THISCALL_,
                              reinterpret_cast<void *>(SpellEffectHook));
     if (ripple)
