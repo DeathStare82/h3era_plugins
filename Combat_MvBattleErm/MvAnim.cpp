@@ -104,19 +104,78 @@ void WriteInt(INT32 *where, INT32 value)
     }
 }
 
-// Draws a DEF frame with one of the game's DEF blitters, which share their arguments:
+// ------------------------------------------------------------------------------------------------
+// Drawing DEF frames into the battle picture
+// ------------------------------------------------------------------------------------------------
+// The game's two DEF blitters share their arguments:
 //   0x47BA90 (spell animations on hexes, as 0x496590 uses it), 0x47B610 (missiles, as 0x43F4AA uses it)
 //   (group, frame, srcX, srcY, srcWidth, srcHeight, buffer, x, y, bufferWidth, bufferHeight, pitch, mirror, flag)
-// x, y are battlefield coordinates (as squares give them). The buffer handed over is the battlefield part of the
-// screen (BattleOrigin + BATTLE_RECT), so the blitter's own clipping keeps the picture inside the battlefield:
-// with HD mod the area around the combat window (HD panels, adventure map) is never redrawn during the animation,
-// and a picture reaching into it would leave a trail there. The bottom panel of the combat window stays untouched
-// too. The pixel size is the same for every 16-bit picture of the game (2 bytes, 4 in HD mod's 32-bit mode).
-void DrawDefOnBattlefield(H3CombatManager *combat, UINT blitter, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x,
-                          INT32 y, bool mirror, INT32 flag)
+// The game hands over the whole screen buffer and battlefield coordinates (as squares give them), also when HD mod
+// shows the combat window in the middle of a bigger screen: HD then moves the spell animations with the window by
+// itself. Up to version 18 the plugin added the window position as well, so a DEF on a hex was moved twice and
+// appeared far right of and below its hex (the same was found and fixed in Combat_SpellEffects' cold ray).
+//
+// Lang json mv_battle_erm.draw: hex_add_window (DEFs on hexes), missile_add_window (MVB_ missiles)
+//   0 = draw exactly as the game does, 1 = the plugin adds the window position, -1 = find out before the first one.
+constexpr UINT BLIT_SPELL = 0x47BA90;
+constexpr UINT BLIT_MISSILE = 0x47B610;
+
+struct DrawOptions
+{
+    INT32 hexAddWindow = 0;
+    INT32 missileAddWindow = -1;
+};
+
+const DrawOptions &DrawSettings()
+{
+    static DrawOptions options;
+    static bool loaded = false;
+    if (!loaded)
+    {
+        loaded = true;
+        bool found = false;
+        INT32 value = EraJS::readInt("mv_battle_erm.draw.hex_add_window", found);
+        if (found)
+            options.hexAddWindow = value;
+        value = EraJS::readInt("mv_battle_erm.draw.missile_add_window", found);
+        if (found)
+            options.missileAddWindow = value;
+    }
+    return options;
+}
+
+H3LoadedPcx16 *ScreenPicture(INT32 &pixelSize)
 {
     H3LoadedPcx16 *screen = H3WindowManager::Get()->screenPcx16;
     if (!screen || !screen->buffer || screen->width <= 0 || screen->height <= 0)
+        return nullptr;
+    pixelSize = screen->scanlineSize / screen->width; // 2, or 4 in HD mod's 32-bit mode
+    return screen;
+}
+
+// The game's way. As its own spell effects (0x494F30), nothing is drawn below the battlefield (the button panel).
+void BlitAsGame(UINT blitter, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y, bool mirror, INT32 flag)
+{
+    INT32 pixelSize = 0;
+    H3LoadedPcx16 *screen = ScreenPicture(pixelSize);
+    if (!screen)
+        return;
+    const INT32 bottom = reinterpret_cast<const INT32 *>(adr::BATTLE_RECT)[3];
+    const INT32 height = (std::min)(INT32(def->heightDEF), bottom - y + 1);
+    if (height <= 0)
+        return;
+    THISCALL_15(void, blitter, def, group, frame, 0, 0, def->widthDEF, height, screen->buffer, x, y, screen->width,
+                screen->height, screen->scanlineSize, mirror ? 1 : 0, flag);
+}
+
+// With the window position. The buffer handed over is the battlefield part of the screen, so the blitter's own
+// clipping keeps the picture inside the battlefield.
+void BlitInWindow(H3CombatManager *combat, UINT blitter, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y,
+                  bool mirror, INT32 flag)
+{
+    INT32 pixelSize = 0;
+    H3LoadedPcx16 *screen = ScreenPicture(pixelSize);
+    if (!screen)
         return;
     INT32 originX, originY;
     BattleOrigin(combat, originX, originY);
@@ -131,7 +190,6 @@ void DrawDefOnBattlefield(H3CombatManager *combat, UINT blitter, H3LoadedDef *de
     const INT32 top = (std::max)(originY + rect[1], 0);
     const INT32 right = (std::min)(originX + rect[2] + 1, screen->width);
     const INT32 bottom = (std::min)(originY + rect[3] + 1, screen->height);
-    const INT32 pixelSize = screen->scanlineSize / screen->width;
     if ((pixelSize == 2 || pixelSize == 4) && right > left && bottom > top)
     {
         buffer += top * screen->scanlineSize + left * pixelSize;
@@ -144,16 +202,119 @@ void DrawDefOnBattlefield(H3CombatManager *combat, UINT blitter, H3LoadedDef *de
                 screen->scanlineSize, mirror ? 1 : 0, flag);
 }
 
-void DrawOnScreen(H3CombatManager *combat, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y, bool mirror,
-                  bool transparent)
+void DrawDefOnBattlefield(H3CombatManager *combat, UINT blitter, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x,
+                          INT32 y, bool mirror, INT32 flag, bool addWindow)
 {
-    DrawDefOnBattlefield(combat, 0x47BA90, def, group, frame, x, y, mirror, transparent ? 1 : 0);
+    if (addWindow)
+        BlitInWindow(combat, blitter, def, group, frame, x, y, mirror, flag);
+    else
+        BlitAsGame(blitter, def, group, frame, x, y, mirror, flag);
 }
 
-void DrawMissileOnScreen(H3CombatManager *combat, H3LoadedDef *def, INT32 group, INT32 frame, INT32 x, INT32 y,
-                         bool mirror)
+// ---- Who adds the window position to a missile? ----
+// Two things are looked at, in the screen buffer only (nothing of it is shown):
+//   - where the game has put the battlefield: its clean background picture (combat->drawBuffer) is compared with the
+//     buffer at the corner and at the window position;
+//   - where the blitter really draws: a missile frame is drawn as the game does, and the pixels that changed are
+//     counted at the place asked for and at that place plus the window position.
+// The plugin adds the window position only when the battlefield is there and the blitter does not go there by itself.
+INT32 BackgroundMatches(const H3LoadedPcx16 *screen, const H3LoadedPcx16 *back, INT32 offsetX, INT32 offsetY,
+                        INT32 pixelSize)
 {
-    DrawDefOnBattlefield(combat, 0x47B610, def, group, frame, x, y, mirror, 1);
+    const INT32 *rect = reinterpret_cast<const INT32 *>(adr::BATTLE_RECT);
+    INT32 matches = 0;
+    for (INT32 y = rect[1] + 90; y <= rect[3] - 8; y += 23)
+        for (INT32 x = rect[0] + 16; x <= rect[2] - 16; x += 37)
+        {
+            const INT32 sx = offsetX + x, sy = offsetY + y;
+            if (sx < 0 || sy < 0 || sx >= screen->width || sy >= screen->height || x >= back->width ||
+                y >= back->height)
+                continue;
+            if (std::memcmp(screen->buffer + sy * screen->scanlineSize + sx * pixelSize,
+                            back->buffer + y * back->scanlineSize + x * pixelSize, pixelSize) == 0)
+                ++matches;
+        }
+    return matches;
+}
+
+struct PixelCopy // a rectangle of the screen buffer as it was
+{
+    INT32 left, top, right, bottom;
+    std::vector<UINT8> bytes;
+
+    PixelCopy(const H3LoadedPcx16 *screen, INT32 pixelSize, INT32 x, INT32 y, INT32 w, INT32 h)
+        : left((std::max)(x, 0)), top((std::max)(y, 0)), right((std::min)(x + w, screen->width)),
+          bottom((std::min)(y + h, screen->height))
+    {
+        for (INT32 row = top; row < bottom && right > left; ++row)
+        {
+            const UINT8 *from = screen->buffer + row * screen->scanlineSize + left * pixelSize;
+            bytes.insert(bytes.end(), from, from + (right - left) * pixelSize);
+        }
+    }
+    INT32 Changed(const H3LoadedPcx16 *screen, INT32 pixelSize) const
+    {
+        INT32 changed = 0;
+        size_t at = 0;
+        for (INT32 row = top; row < bottom && right > left; ++row)
+            for (INT32 x = left; x < right; ++x, at += pixelSize)
+                if (std::memcmp(screen->buffer + row * screen->scanlineSize + x * pixelSize, &bytes[at], pixelSize))
+                    ++changed;
+        return changed;
+    }
+};
+
+bool MissileAddsWindow(H3CombatManager *combat, H3LoadedDef *def, INT32 group, INT32 frame)
+{
+    const INT32 setting = DrawSettings().missileAddWindow;
+    if (setting >= 0)
+        return setting != 0;
+    INT32 originX, originY;
+    BattleOrigin(combat, originX, originY);
+    if (!originX && !originY)
+        return false; // the window is in the corner: both ways are the same
+    static bool known = false, answer = true; // not known: as before version 19
+    static INT32 knownX = 0, knownY = 0, tries = 0;
+    if (knownX != originX || knownY != originY)
+    {
+        known = false;
+        tries = 0;
+        knownX = originX;
+        knownY = originY;
+    }
+    if (known || tries >= 5)
+        return known ? answer : true;
+    ++tries;
+    INT32 pixelSize = 0;
+    Redraw(combat, 0, 0, 0, 0, 1, 0); // a fresh battlefield in the buffer
+    H3LoadedPcx16 *screen = ScreenPicture(pixelSize);
+    const H3LoadedPcx16 *back = combat->drawBuffer;
+    if (!screen || (pixelSize != 2 && pixelSize != 4) || !back || !back->buffer || back->width <= 0 ||
+        back->scanlineSize / back->width != pixelSize)
+        return true;
+    const INT32 atCorner = BackgroundMatches(screen, back, 0, 0, pixelSize);
+    const INT32 atWindow = BackgroundMatches(screen, back, originX, originY, pixelSize);
+    const INT32 *rect = reinterpret_cast<const INT32 *>(adr::BATTLE_RECT);
+    const INT32 width = def->widthDEF, height = def->heightDEF;
+    const INT32 x = (rect[0] + rect[2] - width) / 2, y = (rect[1] + rect[3] - height) / 2; // mid-battlefield
+    const PixelCopy asked(screen, pixelSize, x, y, width, height);
+    const PixelCopy moved(screen, pixelSize, x + originX, y + originY, width, height);
+    BlitAsGame(BLIT_MISSILE, def, group, frame, x, y, false, 1);
+    const INT32 changedAsked = asked.Changed(screen, pixelSize), changedMoved = moved.Changed(screen, pixelSize);
+    if (changedAsked != changedMoved && atCorner != atWindow)
+    {
+        const bool battlefieldInWindow = atWindow > atCorner;
+        const bool blitterMoves = changedMoved > changedAsked;
+        answer = battlefieldInWindow && !blitterMoves;
+        known = true;
+    }
+    Log("missile drawing: combat window at %d,%d; background matches: corner %d, window %d; a test frame changed %d "
+        "pixels where asked, %d moved by the window -> %s",
+        originX, originY, atCorner, atWindow, changedAsked, changedMoved,
+        !known ? "not clear, the plugin adds the window position" : answer ? "the plugin adds the window position"
+                                                                           : "drawn as the game does");
+    Redraw(combat, 0, 0, 0, 0, 1, 0); // the test frame out of the buffer again
+    return known ? answer : true;
 }
 
 void PlayStackSound(const H3CombatCreature *stack, INT32 group)
@@ -287,15 +448,27 @@ void __stdcall OnHexDefPlay(Era::TEvent *)
         points.push_back(p);
     }
 
-    PlaySoundName(ErmString(Arg(8)));
+    const bool addWindow = DrawSettings().hexAddWindow != 0;
     const INT32 frames = GroupFrames(def, 0);
+    static INT32 logged = 0;
+    if (logged < 5)
+    {
+        ++logged;
+        INT32 originX, originY;
+        BattleOrigin(combat, originX, originY);
+        Log("hex DEF: %s, %d frames, %dx%d, position %d, hex %d at %d,%d -> picture at %d,%d; combat window at %d,%d; %s",
+            def->GetName(), frames, width, height, position, hexes[0], INT32(Square(combat, hexes[0]).x),
+            INT32(Square(combat, hexes[0]).y), points[0].x, points[0].y, originX, originY,
+            addWindow ? "the plugin adds the window position" : "drawn as the game does");
+    }
+    PlaySoundName(ErmString(Arg(8)));
     for (INT32 frame = 0; frame < frames; ++frame)
     {
         // The game's own steps (0x4966DD): battlefield into the screen buffer with frame timing, the DEF on top,
         // then the battlefield rectangle onto the screen.
         Redraw(combat, 0, 0, 0, delay, 1, 1);
         for (const Point &p : points)
-            DrawOnScreen(combat, def, 0, frame, p.x, p.y, mirror, transparent);
+            DrawDefOnBattlefield(combat, BLIT_SPELL, def, 0, frame, p.x, p.y, mirror, transparent ? 1 : 0, addWindow);
         ShowBattlefield(combat);
     }
     Redraw(combat, 1, 0, 0, 0, 1, 0);
@@ -658,6 +831,11 @@ void FlyLoadedMissile(H3CombatManager *combat, H3LoadedDef *def, INT32 fromX, IN
         total = (std::max)(total, distance * 1000.0 / flight.maxSpeed);
     const bool timed = flight.smooth || flight.fixedSpeed > 0.0 || flight.animMs > 0.0;
 
+    const bool addWindow = MissileAddsWindow(combat, def, group, angleFrame);
+    const auto draw = [&](INT32 frame, INT32 x, INT32 y) {
+        DrawDefOnBattlefield(combat, BLIT_MISSILE, def, group, frame, x - width / 2, y - height / 2, mirror, 1,
+                             addWindow);
+    };
     PlaySoundName(sound);
     if (timed && total >= 1.0)
     {
@@ -686,7 +864,7 @@ void FlyLoadedMissile(H3CombatManager *combat, H3LoadedDef *def, INT32 fromX, IN
             if (mode != 0)
                 frame = (flight.animMs > 0.0 ? INT32(elapsed / flight.animMs) : step) % frames;
             Redraw(combat, 0, 0, 0, 0, 1, 0);
-            DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
+            draw(frame, x, y);
             ShowBattlefield(combat);
             if (part >= 1.0)
                 break;
@@ -710,7 +888,7 @@ void FlyLoadedMissile(H3CombatManager *combat, H3LoadedDef *def, INT32 fromX, IN
             const INT32 y = fromY + dy * step / steps;
             const INT32 frame = mode == 0 ? angleFrame : step % frames;
             Redraw(combat, 0, 0, 0, delay, 1, 1);
-            DrawMissileOnScreen(combat, def, group, frame, x - width / 2, y - height / 2, mirror);
+            draw(frame, x, y);
             ShowBattlefield(combat);
         }
     }

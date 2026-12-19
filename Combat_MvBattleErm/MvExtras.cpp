@@ -332,6 +332,9 @@ INT32 __stdcall HookCalcDamage(HiHook *h, H3CombatCreature *attacker, H3CombatCr
 {
     if (!attacker || !defender)
         return THISCALL_7(INT32, h->GetDefaultFunc(), attacker, defender, base, distant, estimate, distance, killed);
+    // Both flags are BOOL8 arguments: only their low bytes count.
+    const bool isShot = UINT8(distant) != 0, isEstimate = UINT8(estimate) != 0;
+    const double area = AreaShotDamageBegin(attacker, defender, isShot, isEstimate); // MvAreaShot.cpp, 1 = nothing
     const INT32 rolled = Field<INT32>(attacker, st::LUCKY);
     // As the game would have it for this target; estimates (cursor hint, AI) never have luck.
     INT32 luck = estimate ? 0 : rolled > 0 ? 1 : rolled < 0 ? -1 : 0;
@@ -356,12 +359,19 @@ INT32 __stdcall HookCalcDamage(HiHook *h, H3CombatCreature *attacker, H3CombatCr
     }
     else if (luck < 0)
         factor = ours && strike.custom ? 1.0 / (1.0 + strike.percent / 100.0) : 0.5;
+    if (luckDoubleHooked)
+        factor *= area;
     damageFrames.push_back({attacker, luck, factor});
     Field<INT32>(attacker, st::LUCKY) = gameBonus ? 1 : 0;
-    const INT32 damage =
+    INT32 damage =
         THISCALL_7(INT32, h->GetDefaultFunc(), attacker, defender, base, distant, estimate, distance, killed);
     damageFrames.pop_back();
     Field<INT32>(attacker, st::LUCKY) = rolled;
+    if (area == 0.0)
+        damage = 0; // the game never goes below 1
+    else if (area != 1.0 && !luckDoubleHooked)
+        damage = (std::max)(1, INT32(damage * area));
+    AreaShotDamageEnd(attacker, defender, isShot, isEstimate, damage);
     return damage;
 }
 

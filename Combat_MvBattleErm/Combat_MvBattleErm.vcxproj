@@ -31,6 +31,7 @@
     <ClCompile Include="MvExtras.cpp" />
     <ClCompile Include="MvAI.cpp" />
     <ClCompile Include="MvSpellDamage.cpp" />
+    <ClCompile Include="MvAreaShot.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />

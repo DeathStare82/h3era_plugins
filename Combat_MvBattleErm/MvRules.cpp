@@ -419,6 +419,7 @@ void ResetGameState()
     ResetAiGame();
     ResetAnimationGame();
     ResetSpellDamageGame();
+    ResetAreaShotGame();
 }
 
 void RegisterRules()

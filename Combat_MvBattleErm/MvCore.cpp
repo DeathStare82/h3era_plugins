@@ -119,6 +119,12 @@ void ShowBattlefield(H3CombatManager *combat)
     BattleOrigin(combat, originX, originY);
     THISCALL_5(void, fn::SCREEN_REDRAW, H3WindowManager::Get(), rect[0] + originX, rect[1] + originY,
                rect[2] - rect[0] + 1, rect[3] - rect[1] + 1);
+    // HD mod, combat window not in the corner: also the rectangle as the game itself asks for it (0x493300, without
+    // the window position). One of the two is the battlefield, the other shows nothing new; the cold ray of
+    // Combat_SpellEffects shows the same pair.
+    if (originX || originY)
+        THISCALL_5(void, fn::SCREEN_REDRAW, H3WindowManager::Get(), rect[0], rect[1], rect[2] - rect[0] + 1,
+                   rect[3] - rect[1] + 1);
 }
 
 INT32 ScaledDelay(float baseMs)
@@ -413,9 +419,10 @@ void InstallLateHooks(PatcherInstance *pi)
         return;
     }
     done = true;
-    Log("First battle: AI and spell damage hooks (every other mod has put its patches in by now)");
+    Log("First battle: AI, spell damage and area shot hooks (every other mod has put its patches in by now)");
     InstallAiHooks(pi);
     InstallSpellDamageHooks(pi);
+    InstallAreaShotHooks(pi);
     Log("All hooks: bits %u (all on = %u), resist sites %d, spell damage sites %d", hookBits, UINT(HOOK_ALL),
         resistSites, spellDamageSites);
     Log("battle %d", battles);

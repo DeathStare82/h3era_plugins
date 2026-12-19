@@ -5,13 +5,13 @@ ZVSE2
 ; DEF names below (MyBoom.def ...) are placeholders: put the names of your own DEF files from your .pac.
 
 ; Example 0 (on): before every battle, show whether all parts of the plugin are connected.
-;   Expected: version 18, hooks 32767, resist sites 9, spell damage sites 11 (first-turn BG1 is 0 = off unless a
+;   Expected: version 19, hooks 131071, resist sites 9, spell damage sites 11 (first-turn BG1 is 0 = off unless a
 ;   script turns it on). The AI and spell damage parts are connected at the start of the first battle;
 ;   MvBattleErm.log (next to the game's exe) lists every place the plugin hooks there, what it found and which
 ;   parts are on. Creature and stack abilities are in the MV_StackAbility plugin (mv_stack_ability_examples.erm).
 !?BA0;
 !!FU(MVB_Debug):P?y1/?y2/?y3/?y4/?y5/?y6/?y7/?y8;
-!!IF:M^MV_BattleErm: version %y1, hooks %y2 (32767 = all), resist sites %y3 (9 = all), spell damage sites %y8 (11 = all), first-turn BG1 %y4^;
+!!IF:M^MV_BattleErm: version %y1, hooks %y2 (131071 = all), resist sites %y3 (9 = all), spell damage sites %y8 (11 = all), first-turn BG1 %y4^;
 
 ; Example 1 (off): the start of every stack's turn, the very first turn of the battle included.
 ;   x1 = stack, x2 = side, x3 = 1 on the first turn of the battle, x4 = 1 if the AI chooses, x5 = action already set.
@@ -203,3 +203,48 @@ ZVSE2
 *!FU&y1<>150:E;
 *!VRx3::2;
 *!VRx4&x1=26:S1;
+
+; Example 22 (off): right after every area shot (v19): Magogs, Liches and every other area shooter.
+;   x1 shooter, x2 aimed stack (-1 = empty hex), x3 aimed hex, x4 kind: 0 fireball, 1 death cloud, 2 other,
+;   x5 stacks hit, x6 damage, x7 killed. MVB_GetAreaShotHit gives each stack that was hit (1..x5).
+*?FU(MV_OnAfterAreaShoot);
+*!IF:L^Area shot of stack %x1 (kind %x4): %x5 stacks hit, %x6 damage, %x7 killed^;
+*!FU&x5<1:E;
+*!VRy5:Sx5;
+*!re i/1/y5;
+*!FU(MVB_GetAreaShotHit):Pi/?y10/?y11/?y12/?y13/?y14;
+*!IF:L^  stack %y10: %y11 damage, %y12 killed, aimed hex %y14^;
+*!en;
+
+; Example 23 (off): how much of an area shot a unit or a stack takes (v19).
+;   x1 unit / stack, x2 kind: 0 fireball, 1 death cloud, 2 other, x3 where: 0 = as every other unit (no immunity),
+;   1 the aimed hex, 2 the hexes around it, 3 both, -1 = take the setting away, x4 = damage taken in % (100 = all).
+*?FU(OnBeforeBattleUniversal);
+; Phoenix (131): no fireball immunity any more
+*!FU(MVB_SetUnitAreaShotDamage):P131/0/0;
+; Fire Elemental (114): nothing from a fireball around the aimed hex, half on it
+*!FU(MVB_SetUnitAreaShotDamage):P114/0/2/0;
+*!FU(MVB_SetUnitAreaShotDamage):P114/0/1/50;
+; stack 0: no damage from death clouds in this battle
+*!FU(MVB_SetStackAreaShotDamage):P0/1/3/0;
+
+; Example 23b (off): at the start of every turn, what stack 21 takes from a fireball now: on the aimed hex / around it.
+;   0 around it = immune (Phoenix and others with "immune to fire spells", through Combat_MVStackActions).
+*?FU(MVB_OnTurnStart);
+*!FU(MVB_GetStackAreaShotDamage):P21/0/?y1/?y2;
+*!IF:L^Stack 21: fireball %y1%% on the aimed hex, %y2%% around it^;
+
+; Example 24 (off): where the damage of an attack comes from. For every real attack: base damage, all bonuses in % of
+;   the base (attack over defence, Archery or Offense, hatred...), then what is left after all reductions in %
+;   (defence over attack, range, walls, melee penalty, Armorer, Shield; luck x2 and bad luck are in it too).
+;   A shot over more than 10 hexes shows half of what the same shot shows from nearby.
+*?FU(OnStackToStackDamage)&x9=0;
+*!VRy1:Sx6;
+*!VRy1:*100;
+*!VRy1::x5;
+*!VRy2:Sx5;
+*!VRy2:+x6;
+*!VRy3:Sx3;
+*!VRy3:*100;
+*!VRy3::y2;
+*!IF:L^%x1 hits %x2: base %x5, bonuses +%y1%%, then %y3%% left = %x3 (shot %x7, distance %x8, luck %x10)^;

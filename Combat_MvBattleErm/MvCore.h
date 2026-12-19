@@ -11,7 +11,7 @@
 
 namespace mvb
 {
-constexpr INT32 PLUGIN_VERSION = 18;
+constexpr INT32 PLUGIN_VERSION = 19;
 constexpr INT32 SIDE_STACKS = 21; // stack id = side * 21 + index (the same numbers as !!BM)
 constexpr INT32 STACK_IDS = 42;
 constexpr INT32 HEXES = 187;
@@ -156,7 +156,7 @@ void Redraw(H3CombatManager *combat, INT32 show, INT32 recalc, INT32 full, INT32
 // a bigger screen) and HD adds the offset inside the game's own battle drawing. Drawing straight on the screen buffer
 // (0x47B610, 0x47BA90, 0x603190) has to add it, as other plugins do (CombatCreatureHealthBar).
 void BattleOrigin(H3CombatManager *combat, INT32 &x, INT32 &y);
-void ShowBattlefield(H3CombatManager *combat); // blits the battlefield rectangle of the screen buffer
+void ShowBattlefield(H3CombatManager *combat); // battlefield part of the screen buffer onto the monitor
 INT32 ScaledDelay(float baseMs);               // ms * combat speed factor (what the game does)
 void PlaySoundName(const char *wavName);
 
@@ -201,7 +201,9 @@ enum HookBit : UINT
     HOOK_AI_SHOOTER_TARGET = 1 << 12, // AI shooters shoot priority targets first (MVB_SetAITarget)
     HOOK_AI_MELEE_TARGET = 1 << 13,   // AI melee stacks attack priority targets first (MVB_SetAITarget)
     HOOK_SPELL_DAMAGE = 1 << 14,      // all spell damage sites (MVB_OnSpellDamage, MVB_SetSpellNullify)
-    HOOK_ALL = (1 << 15) - 1,
+    HOOK_AREA_SHOT = 1 << 15,         // area shots: MV_OnAfterAreaShoot, damage settings
+    HOOK_AI_AREA_SHOT = 1 << 16,      // the AI counts with those settings when it picks a hex for an area shot
+    HOOK_ALL = (1 << 17) - 1,
 };
 extern UINT hookBits;
 extern INT32 resistSites;      // number of resist roll sites hooked (9 expected)
@@ -262,6 +264,12 @@ void InstallAiHooks(PatcherInstance *pi);
 void RegisterSpellDamage();
 void InstallSpellDamageHooks(PatcherInstance *pi); // at the first battle, with the AI hooks
 void ResetSpellDamageGame();
+// Area shots (MvAreaShot.cpp). Begin/End: around the game's damage calculation; Begin gives the multiplier.
+void RegisterAreaShot();
+void InstallAreaShotHooks(PatcherInstance *pi); // at the first battle, with the AI hooks
+void ResetAreaShotGame();
+double AreaShotDamageBegin(H3CombatCreature *attacker, H3CombatCreature *defender, bool shot, bool estimate);
+void AreaShotDamageEnd(H3CombatCreature *attacker, H3CombatCreature *defender, bool shot, bool estimate, INT32 damage);
 // AI: hooked at the first battle, after every other mod has put its patches in.
 void InstallLateHooks(PatcherInstance *pi);
 void ResetAiBattle();

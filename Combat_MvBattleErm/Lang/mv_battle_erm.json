@@ -1,10 +1,16 @@
 {
   "mv_battle_erm": {
     "hooks": {
-      "ai_value": 1,
-      "ai_shooter_target": 1,
-      "ai_melee_target": 1,
-      "spell_damage": 1
+      "ai_value": "1",
+      "ai_shooter_target": "1",
+      "ai_melee_target": "1",
+      "spell_damage": "1",
+      "area_shot": "1",
+      "ai_area_shot": "1"
+    },
+    "draw": {
+      "hex_add_window": "0",
+      "missile_add_window": "-1"
     }
   }
 }
