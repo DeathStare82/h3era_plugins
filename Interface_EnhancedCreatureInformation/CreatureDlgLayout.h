@@ -24,6 +24,8 @@ enum CreatureDialogItemId : int
     DLG_NATIVE_SPELL_TEXT_LAST_ID = 3002,
     DLG_MORALE_TEXT_ID = 3006,
     DLG_LUCK_TEXT_ID = 3007,
+    MV_MORALE_ITEM_ID = 30212, // [Multiverse] "사기: +5" 글자 (템플릿 212 + 30000)
+    MV_LUCK_ITEM_ID = 30213,   // [Multiverse] "행운: +6" 글자 (템플릿 213 + 30000)
     DLG_SPELLS_BTTN_ID = 4443,
     WOG_CREATURE_EXP_BUTTON_ID = 4444,
     CREATURE_EXP_SKILL_FIRST_ID = 4600,

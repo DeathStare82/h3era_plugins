@@ -1,6 +1,7 @@
 // dllmain.cpp : 플러그인 시작점 (진단 로그 포함 버전)
 #include "pch.h"
 #include "CreatureDlgHooks.h"
+#include "MoraleLuckText.h"
 #include "PluginSettings.h"
 
 Patcher *globalPatcher = nullptr;
@@ -40,6 +41,7 @@ _LHF_(HooksInit)
     Trace("[9] CreatureInfo hooks OK");
     Dlg_CreatureSpellInfo_HooksInit(_PI);
     Trace("[10] CreatureSpellInfo hooks OK");
+    MoraleLuckText_HooksInit(_PI);
     creatureInfo::RegisterPluginSettingsButton();
     Trace("[11] HooksInit end");
     return EXEC_DEFAULT;

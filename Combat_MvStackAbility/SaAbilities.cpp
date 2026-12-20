@@ -1606,6 +1606,19 @@ void __stdcall OnBattleStart(Era::TEvent *)
 {
     ResetStacks();
 }
+
+// The same battle starts again (the battle replay plugin), without OnBeforeBattleUniversal: the scripts' settings stay,
+// but what the stacks have used up is theirs again. Without this a stack given a spell had no casts left.
+void __stdcall OnBattleReplay(Era::TEvent *)
+{
+    for (INT32 i = 0; i < STACK_IDS; ++i)
+    {
+        chargesReady[i] = false;
+        enchantCounter[i] = 0;
+        enchantRound[i] = -1;
+    }
+    spellDamageStacks.clear();
+}
 } // namespace
 
 void ResetAbilityBattle()
@@ -1678,6 +1691,7 @@ void RegisterAbilities()
     // there by scripts stay.
     Era::RegisterHandler(OnBattleStart, "OnBeforeBattleUniversal");
     Era::RegisterHandler(OnBattleStart, "OnAfterBattleUniversal");
+    Era::RegisterHandler(OnBattleReplay, "OnBattleReplay");
 }
 
 

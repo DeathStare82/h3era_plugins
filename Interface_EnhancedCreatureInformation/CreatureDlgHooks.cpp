@@ -545,6 +545,16 @@ _LHF_(Dlg_CreatureInfo_RmcProc)
 
 int __stdcall H3CreatureInfoDlg_Proc(HiHook *hook, H3CreatureInfoDlg *dlg, H3Msg *msg)
 {
+    // [Multiverse] "사기: +5" / "행운: +6" 글자를 우클릭하면 원래 사기·행운 아이콘을 우클릭한 것으로 바꿔서 넘긴다
+    //   → 게임이 영향을 준 요인 목록을 보여 준다. 괄호 안의 확률 설명(312, 313)은 HandleMsg 에서 따로 처리한다.
+    if (msg->command == eMsgCommand::MOUSE_BUTTON && msg->subtype == eMsgSubtype::RBUTTON_DOWN)
+    {
+        if (msg->itemId == MV_MORALE_ITEM_ID)
+            msg->itemId = DLG_MORALE_ID;
+        else if (msg->itemId == MV_LUCK_ITEM_ID)
+            msg->itemId = DLG_LUCK_ID;
+    }
+
     const int result = THISCALL_2(int, hook->GetDefaultFunc(), dlg, msg);
     // [Multiverse] 적용된 마법 목록 마우스 휠 스크롤              
     if (auto *wheelHandler = GetDialogHandler(dlg))                  

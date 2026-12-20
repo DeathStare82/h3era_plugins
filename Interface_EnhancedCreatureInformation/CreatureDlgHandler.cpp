@@ -5,6 +5,7 @@
 #include "CreatureDlgLayout.h"
 #include "PluginSettings.h"
 #include "CreatureSpellEffects.h"
+#include "MvText.h"
 
 #include <algorithm>
 #include <string>
@@ -344,6 +345,17 @@ namespace
         }
         return m;
     }
+}
+
+// "사기: +5" 글자의 폭. 괄호 부분이 x = 108 에서 시작하므로 그 앞까지로 줄인다.
+// 괄호가 없거나, 줄인 폭에 글자가 다 들어가지 않으면 예전의 폭을 쓴다.
+static int MvMoraleLuckWidth(const std::string &text, const std::string &chance)
+{
+    constexpr int fullWidth = 227;
+    constexpr int beforeChance = 59;
+    if (MvIsEmpty(chance.c_str()) || MvMeasure(NH3Dlg::Text::SMALL, text.c_str(), beforeChance, 17).lines > 1)
+        return fullWidth;
+    return beforeChance;
 }
 
 // ERM(CM4)이 SN:W로 줄마다 남겨 둔 적용된 마법을 읽는다. 하나라도 있으면 true
@@ -931,11 +943,12 @@ void CreatureDlgHandler::AddCustomStats()
     MvAddText(dlg, 209, 194, 185, 80, 17, texts.retaliation.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_RIGHT, retHint.c_str());
 
     // ---------- 7. 사기 (s^Stack_Moral^) + 설명 (s^Stack_Moral_Hint^) ----------
-    MvAddText(dlg, 212, 48, 204, 227, 17, texts.morale.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, texts.moraleHint.c_str());
+    //   앞부분 "사기: +5" 를 우클릭하면 영향을 준 요인, 괄호 부분을 우클릭하면 확률 설명 (CreatureDlgHooks.cpp 의 Proc 참고)
+    MvAddText(dlg, 212, 48, 204, MvMoraleLuckWidth(texts.morale, texts.moraleHint), 17, texts.morale.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, mvText::Get(mvText::MORALE_HINT));
     MvAddText(dlg, 312, 108, 206, 167, 17, texts.moraleHint.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, texts.moraleHint.c_str());
 
     // ---------- 8. 행운 (s^Stack_Luck^) + 설명 (s^Stack_Luck_Hint^) ----------
-    MvAddText(dlg, 213, 48, 223, 227, 17, texts.luck.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, texts.luckHint.c_str());
+    MvAddText(dlg, 213, 48, 223, MvMoraleLuckWidth(texts.luck, texts.luckHint), 17, texts.luck.c_str(), NH3Dlg::Text::SMALL, eTextAlignment::TOP_LEFT, mvText::Get(mvText::LUCK_HINT));
     MvAddText(dlg, 313, 108, 225, 167, 17, texts.luckHint.c_str(), NH3Dlg::Text::TINY, eTextAlignment::TOP_LEFT, texts.luckHint.c_str());
 
     // ---------- 9. 전투력 + 지속시간 힌트 (s^Stack_FightValue^) ----------
@@ -1281,15 +1294,13 @@ BOOL CreatureDlgHandler::HandleMsg(H3Msg* msg)
                     popupHeight = 260; 
                     break;
 
-                case 212: // 사기 텍스트
-                case 312: // 사기 설명 텍스트
+                case 312: // 사기의 괄호 부분 (앞부분 212는 영향을 준 요인: CreatureDlgHooks.cpp)
                     popupText = GetErtText(202772, "{부대 사기}\n\n부대의 사기 수치입니다. 사기가 높을수록 전투 시 추가 행동을 할 확률이 높아집니다.");
                     popupWidth = 460;
                     popupHeight = 200;
                     break;
 
-                case 213: // 행운 텍스트
-                case 313: // 행운 설명 텍스트
+                case 313: // 행운의 괄호 부분 (앞부분 213은 영향을 준 요인)
                     popupText = GetErtText(202773, "{부대 행운}\n\n부대의 행운 수치입니다. 행운이 높을수록 전투 시 공격 피해량이 2배로 증가할 확률이 높아집니다.");
                     popupWidth = 460;
                     popupHeight = 200;

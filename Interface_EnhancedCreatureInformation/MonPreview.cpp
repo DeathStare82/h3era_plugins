@@ -1,11 +1,13 @@
 #include "pch.h"
 #include "MonPreview.h"
+#include "MvText.h"
 #include "PluginSettings.h"
 #include "CreatureSpellEffects.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace h3;
@@ -20,62 +22,34 @@ constexpr int PANEL_Y_CORRECTION = 13;
 constexpr int EXPANDED_PANEL_TYPE = 1;
 constexpr int NATIVE_PANEL_HEIGHT = 288;
 constexpr int BACKGROUND_SOURCE_Y = 70;
-constexpr int HEALTH_LOSSES_Y = 131;
-constexpr int MORALE_LUCK_Y = 217;
-constexpr int LABEL_WIDTH = 34;
-constexpr int VALUE_WIDTH = 60;
-constexpr int EMPTY_SPELL_FRAME = 0;
-constexpr int DEFAULT_SPELL_ICON_SIZE = 16;
-constexpr int DURATION_X_OFFSET = 10;
-constexpr int DURATION_Y_OFFSET = 8;
-constexpr int DURATION_WIDTH = 24;
-constexpr int DURATION_HEIGHT = 12;
-constexpr int RETALIATION_DISPLAY_LIMIT = 200;
-constexpr int NUMBER_BUFFER_SIZE = 16;
 constexpr int COMBAT_SIDE_COUNT = 2;
+constexpr int UNLIMITED_RETALIATIONS = 100; // 이만큼부터는 무제한으로 본다 (유닛 정보창과 같음)
 constexpr DWORD PANEL_CTOR_FUNCTION = 0x46CA00;
 constexpr DWORD PANEL_PREPARE_FUNCTION = 0x46D780;
 constexpr DWORD PANEL_DTOR_FUNCTION = 0x46D710;
 constexpr DWORD PANEL_REDRAW_FUNCTION = 0x5AA800;
 constexpr DWORD PANEL_ADD_ITEM_FUNCTION = 0x5AA7B0;
 
-constexpr int STATUS_ROWS = BATTLE_PREVIEW_STATUS_ROWS;
-constexpr int STATUS_X = 9;
-constexpr int STATUS_Y = 160;
-constexpr int STATUS_LINE_HEIGHT = 12;
+// 글의 자리. 테두리는 배경 그림에 있다: 131~154 두 줄, 160~207 네 줄, 217~240 두 줄, 253~368 마법 목록
+constexpr int LINE_HEIGHT = 12;
+constexpr int TEXT_X = 9;
+constexpr int TEXT_WIDTH = 60;
+constexpr int MORALE_LUCK_Y = 217;
+constexpr int ROW_Y[BATTLE_PREVIEW_ROWS] = {131, 143, 160, 172, 184, 196, 217, 229};
 
-constexpr int SPELL_SLOT_COUNT = BATTLE_PREVIEW_SPELL_SLOTS;
-constexpr int SPELL_COLUMNS = 2;
-constexpr int SPELL_X = 5;
-constexpr int SPELL_Y = 254;
-constexpr int SPELL_X_STEP = 34;
-constexpr int SPELL_Y_STEP = 19;
-constexpr LPCSTR STATUS_LABEL_KEYS[] = {
-    "eci.combat_dialog.stats.0", "eci.combat_dialog.stats.1",
-    "eci.combat_dialog.stats.2", "eci.combat_dialog.stats.3"
-};
-static_assert(sizeof(STATUS_LABEL_KEYS) / sizeof(STATUS_LABEL_KEYS[0]) == STATUS_ROWS,
-              "Missing battle status label");
+constexpr int SPELL_TITLE_Y = 254;
+constexpr int SPELL_X = 7;
+constexpr int SPELL_WIDTH = 64;
+constexpr int SPELL_Y = 268;
+
+constexpr const char *GOOD_COLOR = "LightGreen";
+constexpr const char *BAD_COLOR = "Orange";
 
 class PanelItemDrawOrder : public H3DlgItem
 {
   public:
     static int GetDrawOrder(const H3DlgItem *item) { return item->*(&PanelItemDrawOrder::zOrder); }
 };
-
-void SetSpellSlotImage(H3DlgPcx16 *item, H3LoadedPcx16 *picture)
-{
-    auto *previous = item->GetPcx();
-    if (previous == picture)
-        return;
-
-    // SetPcx only stores a pointer. The native item destructor releases it.
-    if (picture)
-        picture->IncreaseReferences();
-    item->SetPcx(picture);
-    if (previous)
-        previous->Dereference();
-}
 
 void AddPanelBackground(H3CombatMonsterPanel *panel, H3DlgPcx *background)
 {
@@ -97,28 +71,47 @@ void AddPanelBackground(H3CombatMonsterPanel *panel, H3DlgPcx *background)
     THISCALL_3(H3DlgItem *, PANEL_ADD_ITEM_FUNCTION, panel, background, order);
 }
 
-void SetActionStatus(H3CombatCreature *stack, H3DlgText *text)
+H3DlgText *AddText(H3CombatMonsterPanel *panel, int x, int y, int width, const char *text, int id, eTextAlignment align)
 {
-    if (!stack || !text)
-        return;
-
-    if (stack->IsWaiting())
-        text->SetText(Era::tr("eci.combat_dialog.wait"));
-    else if (stack->IsDefending())
-        text->SetText(Era::tr("eci.combat_dialog.def"));
-    else if (stack->IsDone())
-        text->SetText(Era::tr("eci.combat_dialog.done"));
-    else
-        text->SetText(Era::tr("eci.combat_dialog.active"));
+    H3DlgText *item = H3DlgText::Create(x, y, width, LINE_HEIGHT, text, NH3Dlg::Text::TINY, eTextColor::WHITE, id, align);
+    if (item)
+        panel->AddItem(item);
+    return item;
 }
 
-void SetNumber(H3DlgText *text, int value)
+void SetText(H3DlgText *item, const char *text)
 {
-    if (!text)
-        return;
-    char buffer[NUMBER_BUFFER_SIZE];
+    if (item)
+        item->SetText(text);
+}
+
+void SetNumber(H3DlgText *item, int value)
+{
+    char buffer[16];
     std::snprintf(buffer, sizeof(buffer), "%d", value);
-    text->SetText(buffer);
+    SetText(item, buffer);
+}
+
+std::string Coloured(const std::string &text, const char *color)
+{
+    return std::string("{~") + color + "}" + text + "{~}";
+}
+
+// 사기·행운: +5 (초록), 0 (흰색), -2 (주황)
+void SetSigned(H3DlgText *item, int value)
+{
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), value > 0 ? "+%d" : "%d", value);
+    SetText(item, value ? Coloured(buffer, value > 0 ? GOOD_COLOR : BAD_COLOR).c_str() : buffer);
+}
+
+const char *StateText(H3CombatCreature *stack)
+{
+    if (stack->IsWaiting())
+        return mvText::Get(mvText::WAITING);
+    if (stack->IsDefending())
+        return mvText::Get(mvText::DEFENDING);
+    return mvText::Get(stack->IsDone() ? mvText::DONE : mvText::BEFORE);
 }
 
 int GetCurrentUnitHealth(const H3CombatCreature *stack)
@@ -126,19 +119,35 @@ int GetCurrentUnitHealth(const H3CombatCreature *stack)
     return stack->numberAlive > 0 ? std::max(0, stack->info.hitPoints - stack->healthLost) : 0;
 }
 
-int GetCreatureLosses(const H3CombatCreature *stack)
+// 칸에 들어가도록 뒤를 자른다. 한글 한 글자(2바이트)의 가운데에서는 자르지 않는다.
+std::string FitText(const std::string &text, int width)
 {
-    return std::max(0, stack->numberAtStart - stack->numberAlive);
+    H3FontLoader font(NH3Dlg::Text::TINY);
+    if (!font.Get() || font->GetMaxLineWidth(text.c_str()) <= width)
+        return text;
+    std::string fitted;
+    for (size_t i = 0; i < text.size();)
+    {
+        const size_t bytes = static_cast<unsigned char>(text[i]) > 0x80 && i + 1 < text.size() ? 2 : 1;
+        const std::string longer = fitted + text.substr(i, bytes);
+        if (font->GetMaxLineWidth(longer.c_str()) > width)
+            break;
+        fitted = longer;
+        i += bytes;
+    }
+    return fitted;
 }
 
-void AddStatisticRow(H3CombatMonsterPanel *panel, int y, int labelId, int valueId, LPCSTR labelText)
+// 마법 이름. json 의 mv_stackinfo.banner.spell_names.<번호> 가 있으면 그것을 쓴다
+// (이름을 줄이고 싶을 때, 또는 모드에서 그 칸을 다른 효과에 쓸 때).
+std::string SpellName(int spellId)
 {
-    if (auto *label = H3DlgText::Create(STATUS_X, y, LABEL_WIDTH, STATUS_LINE_HEIGHT, labelText,
-                                      NH3Dlg::Text::TINY, eTextColor::WHITE, labelId, eTextAlignment::MIDDLE_LEFT))
-        panel->AddItem(label);
-    if (auto *value = H3DlgText::Create(STATUS_X, y, VALUE_WIDTH, STATUS_LINE_HEIGHT, h3_NullString,
-                                      NH3Dlg::Text::TINY, eTextColor::WHITE, valueId, eTextAlignment::MIDDLE_RIGHT))
-        panel->AddItem(value);
+    const std::string key = "mv_stackinfo.banner.spell_names." + std::to_string(spellId);
+    const char *custom = Era::tr(key.c_str());
+    if (custom && *custom && key != custom)
+        return custom;
+    const char *name = H3Spell::Get()[spellId].name;
+    return name ? name : "";
 }
 
 int ResolvePanelColor(H3CombatCreature *stack, H3Hero *hero)
@@ -171,48 +180,30 @@ MonPreview::PanelItems MonPreview::CollectPanelItems(H3CombatMonsterPanel *panel
     if (!panel)
         return result;
 
+    // 4000번부터 시작하는 "이름, 값, 이름, 값, ..." 번호를 줄로 되돌린다
+    const auto setPair = [](TextPair &pair, int offset, H3DlgItem *item) {
+        (offset & 1 ? pair.value : pair.name) = item->Cast<H3DlgText>();
+    };
     for (H3DlgItem *item : panel->GetItems())
     {
         if (!item)
             continue;
 
         const int id = item->GetID();
-        switch (id)
-        {
-        case HEALTH_VALUE_ID:
-            result.health = item->Cast<H3DlgText>();
-            continue;
-        case LOSSES_VALUE_ID:
-            result.losses = item->Cast<H3DlgText>();
-            continue;
-        case EXTENSION_BG_ID:
+        if (id == EXTENSION_BG_ID)
             result.background = item->Cast<H3DlgPcx>();
-            continue;
-        default:
-            break;
-        }
-        if (id >= NATIVE_SPELL_FIRST_ID && id <= NATIVE_SPELL_LAST_ID)
-        {
+        else if (id == SPELL_TITLE_ID)
+            result.spellTitle = item->Cast<H3DlgText>();
+        else if (id == NATIVE_MORALE_ICON_ID)
+            result.moraleLuckIcons[0] = item;
+        else if (id == NATIVE_LUCK_ICON_ID)
+            result.moraleLuckIcons[1] = item;
+        else if (id >= NATIVE_SPELL_FIRST_ID && id <= NATIVE_SPELL_LAST_ID)
             result.nativeSpellItems[id - NATIVE_SPELL_FIRST_ID] = item;
-            continue;
-        }
-        if (id >= STATUS_FIRST_VALUE_ID &&
-            id < STATUS_FIRST_VALUE_ID + STATUS_ROWS * 2 &&
-            ((id - STATUS_FIRST_VALUE_ID) & 1) == 0)
-        {
-            result.statusValues[(id - STATUS_FIRST_VALUE_ID) / 2] = item->Cast<H3DlgText>();
-            continue;
-        }
-
-        if (id >= SPELL_FIRST_ITEM_ID && id < SPELL_FIRST_ITEM_ID + SPELL_SLOT_COUNT * 2)
-        {
-            const int offset = id - SPELL_FIRST_ITEM_ID;
-            const int slot = offset / 2;
-            if ((offset & 1) == 0)
-                result.spellPictures[slot] = item->Cast<H3DlgPcx16>();
-            else
-                result.spellDurations[slot] = item->Cast<H3DlgText>();
-        }
+        else if (id >= ROW_FIRST_ITEM_ID && id < ROW_FIRST_ITEM_ID + static_cast<int>(BATTLE_PREVIEW_ROWS) * 2)
+            setPair(result.rows[(id - ROW_FIRST_ITEM_ID) / 2], id - ROW_FIRST_ITEM_ID, item);
+        else if (id >= SPELL_FIRST_ITEM_ID && id < SPELL_FIRST_ITEM_ID + BATTLE_PREVIEW_SPELL_ROWS * 2)
+            setPair(result.spells[(id - SPELL_FIRST_ITEM_ID) / 2], id - SPELL_FIRST_ITEM_ID, item);
     }
 
     return result;
@@ -264,73 +255,11 @@ void MonPreview::ClearBattleResources()
     // already have destroyed their dialogs. Live widgets keep their own refs
     // until their native destructors run, even if the cache is released first.
     activePanels.clear();
-    DestroySpellEffectResources();
     if (extensionBackground)
     {
         extensionBackground->Dereference();
         extensionBackground = nullptr;
     }
-}
-
-void MonPreview::EnsureSpellEffectResources()
-{
-    if (resizedSpellPictures.empty())
-        CreateSpellEffectResources();
-}
-
-void MonPreview::CreateSpellEffectResources()
-{
-    if (!resizedSpellPictures.empty())
-        return;
-
-    H3DefLoader spellsDef(NH3Dlg::Assets::SPELL_SMALL);
-    if (!spellsDef.Get() || !spellsDef->groups || !spellsDef->groups[0] ||
-        spellsDef->groups[0]->count <= 0 || spellsDef->widthDEF <= 0 || spellsDef->heightDEF <= 0)
-        return;
-
-    const int frameCount = spellsDef->groups[0]->count;
-    spellIconWidth = std::max(1, spellsDef->widthDEF / 2);
-    spellIconHeight = std::max(1, spellsDef->heightDEF / 2);
-    resizedSpellPictures.assign(frameCount, nullptr);
-
-    H3LoadedPcx16 *source = H3LoadedPcx16::Create(spellsDef->widthDEF, spellsDef->heightDEF);
-    if (!source)
-    {
-        resizedSpellPictures.clear();
-        spellIconWidth = 0;
-        spellIconHeight = 0;
-        return;
-    }
-
-    for (int frame = 0; frame < frameCount; ++frame)
-    {
-        H3LoadedPcx16 *picture = H3LoadedPcx16::Create(spellIconWidth, spellIconHeight);
-        if (!picture)
-            continue;
-
-        source->FillRectangle(0, 0, source->width, source->height, 0, 0, 0);
-        picture->FillRectangle(0, 0, picture->width, picture->height, 0, 0, 0);
-        spellsDef->DrawToPcx16(0, frame, source, 0, 0);
-
-        resized::H3LoadedPcx16Resized::DrawPcx16ResizedBicubic(
-            picture, source, source->width, source->height,
-            0, 0, picture->width, picture->height);
-
-        resizedSpellPictures[frame] = picture;
-    }
-
-    source->Destroy();
-}
-
-void MonPreview::DestroySpellEffectResources()
-{
-    for (H3LoadedPcx16 *picture : resizedSpellPictures)
-        if (picture)
-            picture->Dereference();
-
-    resizedSpellPictures.clear();
-    spellIconWidth = 0;
-    spellIconHeight = 0;
 }
 
 MonPreview::PanelItems *MonPreview::FindPanelItems(H3DlgBasePanel *panel)
@@ -418,12 +347,14 @@ void MonPreview::BuildExtendedPanel(H3CombatMonsterPanel *panel)
         switch (item->GetID())
         {
         case NATIVE_MORALE_LABEL_ID:
-        case NATIVE_MORALE_ICON_ID:
             item->SetY(panel->GetY() + MORALE_LUCK_Y);
             break;
         case NATIVE_LUCK_LABEL_ID:
+            item->SetY(panel->GetY() + MORALE_LUCK_Y + LINE_HEIGHT);
+            break;
+        case NATIVE_MORALE_ICON_ID:
         case NATIVE_LUCK_ICON_ID:
-            item->SetY(panel->GetY() + MORALE_LUCK_Y + STATUS_LINE_HEIGHT);
+            item->HideDeactivate();
             break;
         default:
             if (item->GetID() >= NATIVE_SPELL_FIRST_ID && item->GetID() <= NATIVE_SPELL_LAST_ID)
@@ -454,58 +385,24 @@ void MonPreview::BuildExtendedPanel(H3CombatMonsterPanel *panel)
         }
     }
 
-    // Reuse native morale/luck widgets below the extra statistics.
-    AddStatisticRow(panel, HEALTH_LOSSES_Y, HEALTH_LABEL_ID, HEALTH_VALUE_ID, Era::tr("eci.combat_dialog.stats.4"));
-    AddStatisticRow(panel, HEALTH_LOSSES_Y + STATUS_LINE_HEIGHT, LOSSES_LABEL_ID, LOSSES_VALUE_ID, Era::tr("eci.combat_dialog.stats.5"));
-
-    for (int row = 0; row < STATUS_ROWS; ++row)
+    const mvText::Entry *const labels[BATTLE_PREVIEW_ROWS] = {
+        &mvText::HEALTH_LEFT, &mvText::SPEED, &mvText::STATE, &mvText::RETALIATIONS,
+        &mvText::SHOTS,       &mvText::CASTS, nullptr,        nullptr}; // 사기·행운은 원래 배너의 이름을 쓴다
+    for (int row = 0; row < static_cast<int>(BATTLE_PREVIEW_ROWS); ++row)
     {
-        const int y = STATUS_Y + row * STATUS_LINE_HEIGHT;
-        const int labelId = STATUS_FIRST_LABEL_ID + row * 2;
-        const int valueId = STATUS_FIRST_VALUE_ID + row * 2;
-
-        AddStatisticRow(panel, y, labelId, valueId, Era::tr(STATUS_LABEL_KEYS[row]));
+        const int id = ROW_FIRST_ITEM_ID + row * 2;
+        if (labels[row])
+            AddText(panel, TEXT_X, ROW_Y[row], TEXT_WIDTH, mvText::Get(*labels[row]), id, eTextAlignment::MIDDLE_LEFT);
+        AddText(panel, TEXT_X, ROW_Y[row], TEXT_WIDTH, h3_NullString, id + 1, eTextAlignment::MIDDLE_RIGHT);
     }
 
-    EnsureSpellEffectResources();
-    const int iconWidth = spellIconWidth > 0 ? spellIconWidth : DEFAULT_SPELL_ICON_SIZE;
-    const int iconHeight = spellIconHeight > 0 ? spellIconHeight : DEFAULT_SPELL_ICON_SIZE;
-
-    // Exactly twelve persistent widget slots per panel. Each slot owns a
-    // reference to its shared frame, independent of the cache's lifetime.
-    for (int slot = 0; slot < SPELL_SLOT_COUNT; ++slot)
+    AddText(panel, SPELL_X, SPELL_TITLE_Y, SPELL_WIDTH, h3_NullString, SPELL_TITLE_ID, eTextAlignment::MIDDLE_CENTER);
+    for (int row = 0; row < BATTLE_PREVIEW_SPELL_ROWS; ++row)
     {
-        const int x = SPELL_X + (slot % SPELL_COLUMNS) * SPELL_X_STEP;
-        const int y = SPELL_Y + (slot / SPELL_COLUMNS) * SPELL_Y_STEP;
-        const int pictureId = SPELL_FIRST_ITEM_ID + slot * 2;
-        const int durationId = pictureId + 1;
-
-        H3DlgPcx16 *picture = H3DlgPcx16::Create(x, y, iconWidth, iconHeight, pictureId, nullptr);
-        if (picture)
-        {
-            // Frame 0 of spellint.def is the normal "no spell" backing.
-            // Keep every slot visible even when the current creature has no
-            // effect assigned to it.
-            H3LoadedPcx16 *emptyPicture = resizedSpellPictures.empty() ? nullptr : resizedSpellPictures[EMPTY_SPELL_FRAME];
-            SetSpellSlotImage(picture, emptyPicture);
-            if (emptyPicture)
-                picture->ShowActivate();
-            else
-                picture->HideDeactivate();
-            panel->AddItem(picture);
-        }
-
-        // Keep the original overlay geometry: it is intentionally slightly
-        // wider than the icon, so xN remains readable over small spell art.
-        H3DlgText *duration = H3DlgText::Create(x + DURATION_X_OFFSET, y + DURATION_Y_OFFSET, DURATION_WIDTH, DURATION_HEIGHT,
-                                                h3_NullString, NH3Dlg::Text::TINY,
-                                                eTextColor::WHITE, durationId,
-                                                eTextAlignment::MIDDLE_RIGHT);
-        if (duration)
-        {
-            duration->HideDeactivate();
-            panel->AddItem(duration);
-        }
+        const int y = SPELL_Y + row * LINE_HEIGHT;
+        const int id = SPELL_FIRST_ITEM_ID + row * 2;
+        AddText(panel, SPELL_X, y, SPELL_WIDTH, h3_NullString, id, eTextAlignment::MIDDLE_LEFT);
+        AddText(panel, SPELL_X, y, SPELL_WIDTH, h3_NullString, id + 1, eTextAlignment::MIDDLE_RIGHT);
     }
 }
 
@@ -521,13 +418,16 @@ void __stdcall MonPreview::H3CombatMonsterPanel_Prepare(HiHook *hook, H3CombatMo
 void __stdcall MonPreview::H3DlgBasePanel_Redraw(HiHook *hook, H3DlgBasePanel *panel, BOOL8 redraw,
                                                int firstId, int lastId)
 {
-    // Native Show() enables all controls immediately before this draw call.
-    // Suppress replaced spell controls here so they cannot reappear over the
-    // background now that native morale/luck widgets draw above it.
+    // 게임은 배너를 보일 때 모든 항목을 다시 켠다. 글로 바꾼 그림들은 그리기 직전에 다시 숨긴다.
     if (auto *items = Get().FindPanelItems(panel))
+    {
         for (auto *item : items->nativeSpellItems)
             if (item)
                 item->HideDeactivate();
+        for (auto *item : items->moraleLuckIcons)
+            if (item)
+                item->HideDeactivate();
+    }
     THISCALL_4(void, hook->GetDefaultFunc(), panel, redraw, firstId, lastId);
 }
 
@@ -553,96 +453,63 @@ void MonPreview::UpdateExtendedPanel(H3CombatMonsterPanel *panel, H3CombatCreatu
         }
     }
 
-    SetNumber(items->health, GetCurrentUnitHealth(stack));
-    SetNumber(items->losses, GetCreatureLosses(stack));
-    SetActionStatus(stack, items->statusValues[static_cast<unsigned>(BattleStatusRow::Action)]);
+    const auto value = [items](Row row) { return items->rows[static_cast<unsigned>(row)].value; };
+    SetNumber(value(Row::HealthLeft), GetCurrentUnitHealth(stack));
+    SetNumber(value(Row::Speed), stack->GetStackSpeed());
+    SetText(value(Row::State), StateText(stack));
+    if (stack->retaliations >= UNLIMITED_RETALIATIONS)
+        SetText(value(Row::Retaliations), mvText::Get(mvText::UNLIMITED));
+    else
+        SetNumber(value(Row::Retaliations), stack->retaliations);
+    if (stack->info.shooter)
+        SetNumber(value(Row::Shots), stack->info.numberShots);
+    else
+        SetText(value(Row::Shots), "-");
 
-    if (H3DlgText *retaliations = items->statusValues[static_cast<unsigned>(BattleStatusRow::Retaliations)])
-    {
-        if (stack->retaliations > RETALIATION_DISPLAY_LIMIT)
-            retaliations->SetText("99+");
-        else
-            SetNumber(retaliations, stack->retaliations);
-    }
+    const bool caster = stack->info.spellCharges > 0 || (stack->type >= 0 &&
+                        H3CreatureInformation::Get()[stack->type].spellCharges > 0);
+    SetText(items->rows[static_cast<unsigned>(Row::Casts)].name,
+            mvText::Get(caster ? mvText::CASTS : mvText::FIRST_COUNT));
+    SetNumber(value(Row::Casts), caster ? stack->info.spellCharges : stack->numberAtStart);
 
-    if (H3DlgText *shots = items->statusValues[static_cast<unsigned>(BattleStatusRow::Shots)])
-    {
-        if (stack->info.shooter)
-            SetNumber(shots, stack->info.numberShots);
-        else
-            shots->SetText("-");
-    }
-
-    SetNumber(items->statusValues[static_cast<unsigned>(BattleStatusRow::Charges)], stack->info.spellCharges);
-    UpdateSpellSlots(items->spellPictures, items->spellDurations, stack);
+    SetSigned(value(Row::Morale), stack->morale);
+    SetSigned(value(Row::Luck), stack->luck);
+    UpdateSpellRows(*items, stack);
 }
 
-void MonPreview::UpdateSpellSlots(const std::array<H3DlgPcx16 *, SPELL_SLOT_COUNT> &pictures,
-                                  const std::array<H3DlgText *, SPELL_SLOT_COUNT> &durations,
-                                  H3CombatCreature *stack)
+// 걸린 마법을 한 줄에 하나씩: "마법의 힘   13". 이로운 마법은 초록, 해로운 마법은 주황.
+// 칸이 모자라면 마지막 줄에 "외 3개" 처럼 적는다.
+void MonPreview::UpdateSpellRows(const PanelItems &items, const H3CombatCreature *stack)
 {
-    std::array<int, SPELL_SLOT_COUNT> spells;
-    spells.fill(-1);
+    const ActiveSpellList spells = CollectActiveSpells(stack);
+    SetText(items.spellTitle, Coloured(mvText::Get(mvText::SPELLS), "LightBlue").c_str());
 
-    int count = 0;
-    for (int spellId = COMBAT_SPELL_COUNT - 1; spellId >= 0 && count < SPELL_SLOT_COUNT; --spellId)
-        if (stack->activeSpellDuration[spellId] > 0)
-            spells[count++] = spellId;
-
-    for (int slot = 0; slot < SPELL_SLOT_COUNT; ++slot)
+    const int shown = spells.count > BATTLE_PREVIEW_SPELL_ROWS ? BATTLE_PREVIEW_SPELL_ROWS - 1 : spells.count;
+    for (int row = 0; row < BATTLE_PREVIEW_SPELL_ROWS; ++row)
     {
-        H3DlgPcx16 *picture = pictures[slot];
-        H3DlgText *duration = durations[slot];
-        const int spellId = spells[slot];
-
-        if (!picture)
+        std::string name, turns;
+        if (row < shown)
         {
-            if (duration)
-            {
-                duration->SetText(h3_NullString);
-                duration->HideDeactivate();
-            }
-            continue;
+            const int spellId = spells.ids[row];
+            if (HasVisibleSpellDuration(spellId) && stack->activeSpellDuration[spellId] > 0)
+                turns = std::to_string(stack->activeSpellDuration[spellId]);
+            H3FontLoader font(NH3Dlg::Text::TINY);
+            const int turnsWidth = turns.empty() || !font.Get() ? 0 : font->GetMaxLineWidth(turns.c_str()) + 3;
+            name = FitText(SpellName(spellId), SPELL_WIDTH - turnsWidth);
+            const int target = static_cast<int>(H3Spell::Get()[spellId].type);
+            if (target)
+                name = Coloured(name, target > 0 ? GOOD_COLOR : BAD_COLOR);
         }
-
-        const int frame = spellId + SPELL_DEF_FRAME_OFFSET;
-        H3LoadedPcx16 *spellPicture =
-            spellId >= 0 && frame < static_cast<int>(resizedSpellPictures.size())
-                ? resizedSpellPictures[frame]
-                : nullptr;
-        const bool hasSpellPicture = spellPicture != nullptr;
-        if (spellPicture)
+        else if (row == shown && spells.count > shown)
         {
-            SetCreatureSpellHints(picture, stack, spellId);
+            char more[32];
+            std::snprintf(more, sizeof(more), mvText::Get(mvText::MORE_SPELLS), spells.count - shown);
+            name = more;
         }
-        else
-        {
-            // Both empty slots and missing frames use the native no-spell backing.
-            spellPicture = resizedSpellPictures.empty() ? nullptr : resizedSpellPictures[EMPTY_SPELL_FRAME];
-            picture->SetHints(h3_NullString, h3_NullString, TRUE);
-        }
-        SetSpellSlotImage(picture, spellPicture);
-        if (spellPicture)
-            picture->ShowActivate();
-        else
-            picture->HideDeactivate();
-
-        if (!duration)
-            continue;
-
-        if (hasSpellPicture && HasVisibleSpellDuration(spellId))
-        {
-            char text[SPELL_DURATION_BUFFER_SIZE];
-            std::snprintf(text, sizeof(text), "x%d", stack->activeSpellDuration[spellId]);
-            duration->SetText(text);
-            SetCreatureSpellHints(duration, stack, spellId);
-            duration->ShowActivate();
-        }
-        else
-        {
-            duration->SetText(h3_NullString);
-            duration->HideDeactivate();
-        }
+        else if (row == 0 && !spells.count)
+            name = mvText::Get(mvText::NO_SPELLS);
+        SetText(items.spells[row].name, name.empty() ? h3_NullString : name.c_str());
+        SetText(items.spells[row].value, turns.empty() ? h3_NullString : turns.c_str());
     }
 }
 

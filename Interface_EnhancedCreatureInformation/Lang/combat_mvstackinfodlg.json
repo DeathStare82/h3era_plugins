@@ -1,0 +1,74 @@
+{
+  "mv_stackinfo": {
+    "skill_power": {
+      "leadership": "2, 4, 6",
+      "luck": "2, 4, 6"
+    },
+    "window": {
+      "morale_hint": "{~y}우클릭{~}: 사기에 영향을 준 요인 보기",
+      "luck_hint": "{~y}우클릭{~}: 행운에 영향을 준 요인 보기"
+    },
+    "banner": {
+      "health_left": "남은생명:",
+      "speed": "속도:",
+      "state": "상태:",
+      "state_before": "{~Cyan}행동 전{~}",
+      "state_waiting": "{~y}대기중{~}",
+      "state_defending": "방어",
+      "state_done": "행동 끝",
+      "retaliations": "반격:",
+      "unlimited": "∞",
+      "shots": "발사:",
+      "casts": "마법:",
+      "first_count": "원래수량:",
+      "spells": "적용된 마법",
+      "no_spells": "(없음)",
+      "more_spells": "외 %d개",
+      "spell_names": {
+        "39": "오우거함성",
+        "60": "최면"
+      }
+    }
+  },
+  "eci": {
+    "settings": {
+      "button_name": "유닛 정보창",
+      "button_hint": "유닛 정보창 플러그인의 설정을 엽니다.",
+      "title": "유닛 정보창 설정",
+      "battle_dialog": "전투 중 확장 정보창 사용",
+      "battle_dialog_hint": "전투 중인 부대에 확장된 유닛 정보창을 사용합니다.",
+      "army_dialog": "부대 화면에서 확장 정보창 사용",
+      "army_dialog_hint": "영웅과 마을의 부대에 확장된 유닛 정보창을 사용합니다.",
+      "recruitment_dialog": "고용 화면에서 확장 정보창 사용",
+      "recruitment_dialog_hint": "유닛을 고용할 때 확장된 유닛 정보창을 사용합니다.",
+      "creature_skills": "유닛 경험치 능력 표시",
+      "creature_skills_hint": "경험치로 얻는 유닛 능력을 정보창에 표시합니다.",
+      "inactive_creature_skills": "아직 얻지 못한 능력도 표시",
+      "inactive_creature_skills_hint": "부대와 전투 정보창에 아직 얻지 못한 능력도 표시합니다. 고용 화면에는 항상 모든 능력이 표시됩니다.",
+      "commander_skills": "사령관 능력 표시",
+      "commander_skills_hint": "사령관의 능력을 정보창에 표시합니다.",
+      "battle_panel": "전장 배너에 자세한 정보 표시",
+      "battle_panel_hint": "전장에서 부대에 마우스를 올렸을 때 나오는 배너에 추가 정보와 적용된 마법을 표시합니다.",
+      "save_failed": "유닛 정보창 설정을 저장하지 못했습니다. 바꾼 설정은 게임을 끌 때까지 유지됩니다."
+    },
+    "combat_dialog": {
+      "stats": {
+        "0": "상태:",
+        "1": "반격:",
+        "2": "발사:",
+        "3": "마법:",
+        "4": "남은생명:",
+        "5": "전사:"
+      },
+      "active": "행동 전",
+      "wait": "대기중",
+      "def": "방어",
+      "done": "행동 끝",
+      "creature_info": {
+        "npc_hint": "사령관 정보 열기 (우클릭: 미리 보기)",
+        "stack_exp_hint": "유닛 경험치 정보 열기 (우클릭: 미리 보기)",
+        "spell_list_hint": "적용된 마법 목록 열기 (우클릭: 미리 보기)"
+      }
+    }
+  }
+}

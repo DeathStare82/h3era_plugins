@@ -54,6 +54,8 @@
 
   <ItemGroup>
     <ClInclude Include="MonPreview.h" />
+    <ClInclude Include="MoraleLuckText.h" />
+    <ClInclude Include="MvText.h" />
     <ClInclude Include="CreatureDlgHandler.h" />
     <ClInclude Include="CreatureDlgHooks.h" />
     <ClInclude Include="CreatureDlgLayout.h" />
@@ -65,6 +67,7 @@
     <ClCompile Include="..\headers\DrawPcx16ResizedBicubic.cpp" />
     <ClCompile Include="..\headers\Era\era.cpp" />
     <ClCompile Include="MonPreview.cpp" />
+    <ClCompile Include="MoraleLuckText.cpp" />
     <ClCompile Include="CreatureDlgHandler.cpp" />
     <ClCompile Include="CreatureDlgHooks.cpp" />
     <ClCompile Include="CreatureSkillIcons.cpp" />

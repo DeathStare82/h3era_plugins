@@ -4,6 +4,8 @@
 #include <array>
 #include <vector>
 
+// 전장에서 부대에 마우스를 올렸을 때 영웅 초상화 아래에 나오는 배너
+//   원래 게임의 큰 배너(78x288)를 세로로 늘려서 정보를 더 넣는다.
 namespace preview
 {
 enum BattlePreviewItemId : int
@@ -14,52 +16,52 @@ enum BattlePreviewItemId : int
     NATIVE_LUCK_ICON_ID = 2213,
     NATIVE_SPELL_FIRST_ID = 2215,
     NATIVE_SPELL_LAST_ID = 2218,
-    HEALTH_LABEL_ID = 4000,
-    HEALTH_VALUE_ID = 4001,
-    LOSSES_LABEL_ID = 4002,
-    LOSSES_VALUE_ID = 4003,
-    STATUS_FIRST_LABEL_ID = 4004,
-    STATUS_FIRST_VALUE_ID = 4005,
+    ROW_FIRST_ITEM_ID = 4000,   // 줄 하나에 두 개: 이름, 값
     EXTENSION_BG_ID = 4090,
-    SPELL_FIRST_ITEM_ID = 4100
+    SPELL_TITLE_ID = 4099,
+    SPELL_FIRST_ITEM_ID = 4100  // 마법 한 줄에 두 개: 이름, 남은 턴
 };
 
-enum class BattleStatusRow : unsigned
+// 원래 배너에 있는 공격력·방어력·피해·생명력 아래에 더해지는 줄
+enum class Row : unsigned
 {
-    Action,
+    HealthLeft, // 남은 생명력
+    Speed,      // 속도
+    State,      // 상태
     Retaliations,
-    Shots,
-    Charges,
+    Shots,      // 발사횟수
+    Casts,      // 마법횟수. 마법을 못 쓰는 유닛은 원래 수량
+    Morale,     // 이름은 원래 게임의 "사기:" 를 그대로 쓴다
+    Luck,
     Count
 };
 
-constexpr int BATTLE_PREVIEW_SPELL_SLOTS = 12;
-constexpr unsigned BATTLE_PREVIEW_STATUS_ROWS = static_cast<unsigned>(BattleStatusRow::Count);
+constexpr unsigned BATTLE_PREVIEW_ROWS = static_cast<unsigned>(Row::Count);
+constexpr int BATTLE_PREVIEW_SPELL_ROWS = 8;
 constexpr int NATIVE_PREVIEW_SPELL_ITEMS = NATIVE_SPELL_LAST_ID - NATIVE_SPELL_FIRST_ID + 1;
 
 class MonPreview : public IGamePatch
 {
     static MonPreview *instance;
 
+    struct TextPair
+    {
+        H3DlgText *name = nullptr;
+        H3DlgText *value = nullptr;
+    };
+
     struct PanelItems
     {
         H3CombatMonsterPanel *panel = nullptr;
         H3DlgPcx *background = nullptr;
-        H3DlgText *health = nullptr;
-        H3DlgText *losses = nullptr;
-        std::array<H3DlgText *, BATTLE_PREVIEW_STATUS_ROWS> statusValues = {};
-        std::array<H3DlgPcx16 *, BATTLE_PREVIEW_SPELL_SLOTS> spellPictures = {};
-        std::array<H3DlgText *, BATTLE_PREVIEW_SPELL_SLOTS> spellDurations = {};
+        std::array<TextPair, BATTLE_PREVIEW_ROWS> rows = {};
+        H3DlgText *spellTitle = nullptr;
+        std::array<TextPair, BATTLE_PREVIEW_SPELL_ROWS> spells = {};
+        std::array<H3DlgItem *, 2> moraleLuckIcons = {};
         std::array<H3DlgItem *, NATIVE_PREVIEW_SPELL_ITEMS> nativeSpellItems = {};
     };
 
-    // One cache reference per frame, plus one reference per attached widget.
-    // Recreated panels (including battle replay) reuse the same frames.
-    std::vector<H3LoadedPcx16 *> resizedSpellPictures;
     std::vector<PanelItems> activePanels;
-    int spellIconWidth = 0;
-    int spellIconHeight = 0;
-
     H3LoadedPcx *extensionBackground = nullptr;
 
     virtual void CreatePatches() override;
@@ -77,9 +79,6 @@ class MonPreview : public IGamePatch
 
     static void __stdcall OnBattleFinishedOrGameLeave(Era::TEvent *event);
 
-    void EnsureSpellEffectResources();
-    void CreateSpellEffectResources();
-    void DestroySpellEffectResources();
     void ClearBattleResources();
 
     void RegisterPanel(H3CombatMonsterPanel *panel);
@@ -90,9 +89,7 @@ class MonPreview : public IGamePatch
     void CreatePanelBackground();
     void BuildExtendedPanel(H3CombatMonsterPanel *panel);
     void UpdateExtendedPanel(H3CombatMonsterPanel *panel, H3CombatCreature *stack, H3Hero *hero);
-    void UpdateSpellSlots(const std::array<H3DlgPcx16 *, BATTLE_PREVIEW_SPELL_SLOTS> &pictures,
-                          const std::array<H3DlgText *, BATTLE_PREVIEW_SPELL_SLOTS> &durations,
-                          H3CombatCreature *stack);
+    static void UpdateSpellRows(const PanelItems &items, const H3CombatCreature *stack);
 
   public:
     static MonPreview &Get();
