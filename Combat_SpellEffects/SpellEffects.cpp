@@ -19,13 +19,15 @@
 //                                   screen buffer, battlefield coordinates), so HD mod moves them with the combat
 //                                   window exactly as it moves the game's pictures (see DrawRing).
 //   Disrupting Ray                  The game flies one sprite to the target (shootAnimatedMissile as well) and plays
-//                                   a burst on it. Heroes II, as the fheroes2 project has it
-//                                   (Battle::Interface::_redrawActionDisruptingRaySpell): the same kind of ring row as
-//                                   Cold Ray with its own picture (a ring every 24 pixels, every 25 ms, none of them
-//                                   taken away until the row is complete); then the picture of the target itself
-//                                   ripples from side to side for 59 pictures, its creature count hidden. The rings
-//                                   come from a DEF, or the plugin draws them itself (see PlayDrawnRings); the
-//                                   ripple is done while the game draws the stack (see DrawStackHook).
+//                                   a burst on it. Heroes II, after its own code (Project Ironfist's decompile,
+//                                   combatManager::DoBlast and RippleCreature): trunc(distance / 24) pictures, the
+//                                   first one step away from the hand, the last on the target, small to big, mirrored
+//                                   when the ray goes left, all of them left standing until the row is complete; then
+//                                   rows of the target's picture swing sideways, a wave running from its head
+//                                   downwards for 28 pictures, its creature count hidden, and a pause of 500 ms. Here
+//                                   the pictures come from a DEF, or the plugin draws them itself as shadows in the
+//                                   shape of boomerangs (see SHAPES), the steps growing with the pictures; the wave
+//                                   is done while the game draws the stack (see DrawStackHook).
 //   Lightning Bolt                  The game drops a lightning sprite on the target from above
 //                                   (combatManager::spellEffect(1, target, 10, false)). The plugin draws a bolt
 //                                   from the caster's hand to the target with the game's own bolt routine
@@ -190,24 +192,32 @@ struct ColdRaySettings
     BOOL addWindowOffset = FALSE; // old way: the plugin adds the combat window position itself (see DrawRing)
     INT32 shiftX = 0;             // pixels, moves the whole row to the right (left when negative)
     INT32 shiftY = 0;             // pixels, moves the whole row down (up when negative)
+    bool startsAtHand = true; // not in the json: a ring at the hand too (Disrupting Ray: the first one is a step away)
 };
+
+constexpr INT32 LAST_SHAPE = 4; // of SHAPES
 
 // Disrupting Ray: the ring row of Cold Ray with other values, then the target ripples.
 struct DisruptingSettings
 {
     ColdRaySettings ray; // def empty: the plugin draws the rings itself
-    INT32 red = 170, green = 70, blue = 255; // its own rings
-    INT32 sizeStart = 12;  // pixels across, the ring at the hand
-    INT32 sizeEnd = 56;    // the ring at the target
-    INT32 flatness = 45;   // % of that size along the ray (100 = round)
-    INT32 thickness = 3;   // pixels
-    INT32 alpha = 85;      // % opacity
+    // Its own pictures: a ring or a boomerang (SHAPES), as a shadow that darkens what is behind it or in a colour.
+    INT32 shape = 2;
+    BOOL shadow = TRUE;
+    INT32 darkness = 60;   // shadow: % of the light taken away in the middle of the line
+    INT32 red = 170, green = 70, blue = 255; // colour
+    INT32 alpha = 85;      // colour: % opacity
+    INT32 sizeStart = 20;  // pixels across, the ring next to the hand
+    INT32 sizeEnd = 66;    // the ring at the target
+    INT32 flatness = 36;   // % of that size along the ray (a ring: 100 = round; a boomerang: how far it is bent)
+    INT32 thickness = 22;  // pixels at the target; a smaller ring has a thinner line
+    INT32 gap = 18;        // a step is the thickness plus this % of it (18: slits between them, the arms' ends
+                           // overlap); 0: steps of `ray.spacing` all along
+    BOOL turn = TRUE;      // towards the target; FALSE: upright, only mirrored, as Heroes II does with its picture
     BOOL wobble = TRUE;
-    INT32 wobbleFrames = 60;   // Heroes II: pictures 1 .. 59
-    INT32 wobbleFrameMs = 25;
-    INT32 wobbleAmplitude = 3; // pixels to each side
-    INT32 wobblePeriod = 60;   // pixels from one crest to the next, downwards
-    INT32 wobbleSpeed = 40;    // hundredths of a radian the wave moves per picture
+    INT32 wobbleMs = 40;        // per picture
+    INT32 wobbleStrength = 100; // % of the Heroes II width
+    INT32 wobbleHoldMs = 500;   // pause at the end
     BOOL hideCount = TRUE;
     BOOL playOriginal = FALSE; // also the game's burst on the target afterwards
 
@@ -215,9 +225,10 @@ struct DisruptingSettings
     {
         ray.def[0] = 0;
         ray.spacing = 24;
-        ray.frameMs = 25;
-        ray.endHold = 2;
-        ray.mirrorLeft = FALSE;
+        ray.frameMs = 20;
+        ray.endHold = 0;
+        ray.mirrorLeft = TRUE;
+        ray.startsAtHand = false;
     }
 };
 
@@ -419,18 +430,21 @@ void Settings::Load()
 
     DisruptingSettings &d = disrupting;
     LoadRingRow("spell_effects.disrupting_ray", d.ray, "47");
+    ReadInt("spell_effects.disrupting_ray.ring_shape", d.shape, 0, LAST_SHAPE);
+    ReadBool("spell_effects.disrupting_ray.ring_shadow", d.shadow);
+    ReadInt("spell_effects.disrupting_ray.ring_darkness", d.darkness, 5, 100);
     ReadColour("spell_effects.disrupting_ray.ring_color", d.red, d.green, d.blue);
+    ReadInt("spell_effects.disrupting_ray.ring_alpha", d.alpha, 5, 100);
     ReadInt("spell_effects.disrupting_ray.ring_size_start", d.sizeStart, 2, 300);
     ReadInt("spell_effects.disrupting_ray.ring_size_end", d.sizeEnd, 2, 300);
     ReadInt("spell_effects.disrupting_ray.ring_flatness", d.flatness, 5, 100);
-    ReadInt("spell_effects.disrupting_ray.ring_thickness", d.thickness, 1, 30);
-    ReadInt("spell_effects.disrupting_ray.ring_alpha", d.alpha, 5, 100);
+    ReadInt("spell_effects.disrupting_ray.ring_thickness", d.thickness, 1, 60);
+    ReadInt("spell_effects.disrupting_ray.ring_gap", d.gap, 0, 1000);
+    ReadBool("spell_effects.disrupting_ray.ring_turn", d.turn);
     ReadBool("spell_effects.disrupting_ray.wobble", d.wobble);
-    ReadInt("spell_effects.disrupting_ray.wobble_frames", d.wobbleFrames, 2, 400);
-    ReadInt("spell_effects.disrupting_ray.wobble_frame_ms", d.wobbleFrameMs, 0, 1000);
-    ReadInt("spell_effects.disrupting_ray.wobble_amplitude", d.wobbleAmplitude, 0, 50);
-    ReadInt("spell_effects.disrupting_ray.wobble_period", d.wobblePeriod, 4, 1000);
-    ReadInt("spell_effects.disrupting_ray.wobble_speed", d.wobbleSpeed, -300, 300);
+    ReadInt("spell_effects.disrupting_ray.wobble_ms", d.wobbleMs, 0, 1000);
+    ReadInt("spell_effects.disrupting_ray.wobble_strength", d.wobbleStrength, 0, 1000);
+    ReadInt("spell_effects.disrupting_ray.wobble_hold_ms", d.wobbleHoldMs, 0, 5000);
     ReadBool("spell_effects.disrupting_ray.hide_count", d.hideCount);
     ReadBool("spell_effects.disrupting_ray.play_original", d.playOriginal);
 
@@ -962,7 +976,8 @@ struct Point
     INT32 x, y;
 };
 
-// Ring centres from the hand to the target, both ends included, about `spacing` apart.
+// Ring centres from the hand to the target, about `spacing` apart. The last one is on the target; the first one is at
+// the hand, or (startsAtHand false, as Heroes II does it) one step away from it.
 std::vector<Point> RingCentres(const ColdRaySettings &s, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
 {
     const double dx = double(toX - fromX);
@@ -974,8 +989,9 @@ std::vector<Point> RingCentres(const ColdRaySettings &s, INT32 fromX, INT32 from
         rings.push_back(Point{toX, toY});
     else
     {
-        const INT32 steps = Limit(Round((distance - skip) / double(s.spacing)), 1, 200);
-        for (INT32 i = 0; i <= steps; ++i)
+        const double exact = (distance - skip) / double(s.spacing);
+        const INT32 steps = Limit(s.startsAtHand ? Round(exact) : INT32(exact), 1, 200);
+        for (INT32 i = s.startsAtHand ? 0 : 1; i <= steps; ++i)
         {
             const double part = (skip + (distance - skip) * double(i) / double(steps)) / distance;
             rings.push_back(Point{fromX + Round(dx * part), fromY + Round(dy * part)});
@@ -1033,7 +1049,9 @@ bool PlayRingRow(H3CombatManager *combat, const ColdRaySettings &s, LPCSTR what,
     std::vector<INT32> sizeFrame(size_t(count), frames - 1);
     if (count > 1)
         for (INT32 i = 0; i < count; ++i)
-            sizeFrame[size_t(i)] = Limit(Round(double(frames - 1) * double(i) / double(count - 1)), 0, frames - 1);
+            sizeFrame[size_t(i)] =
+                s.startsAtHand ? Limit(Round(double(frames - 1) * double(i) / double(count - 1)), 0, frames - 1)
+                               : Limit((frames * i - 1) / count, 0, frames - 1); // DoBlast: (10 * i - 1) / rings
 
     // Ring i appears at picture (i / ringsPerStep) * spawnEvery.
     //   size_by_distance, grow_in = 0: it shows its own size at once.
@@ -1105,14 +1123,93 @@ struct RingPixel
     UINT8 light;  // 0 .. 255: how far from the ring's colour towards white
 };
 
-// One ring seen at an angle: an ellipse across the ray (dirX, dirY = the way the ray goes), bright in the middle of
-// its line, soft at the edges.
-void AddRing(std::vector<RingPixel> &out, const DisruptingSettings &s, const Point &centre, double size, double dirX,
-             double dirY)
+// The pictures of ring_shape. A boomerang is a thick line across the ray with round ends, its elbow ahead and its arms
+// swept back.
+struct RingShape
+{
+    double elbow; // how round the elbow is: 0.2 two straight arms, 1 and more one smooth bow
+    double tip;   // thickness of the arms' ends, part of that at the elbow
+    double back;  // strength of the shadow at the rear edge, part of that at the front edge (1: the same all over)
+};
+
+constexpr RingShape SHAPES[] = {
+    {0.0, 0.0, 1.0},   // 0 a ring (drawn by AddRing)
+    {0.7, 0.85, 1.0},  // 1 boomerang
+    {2.0, 0.6, 1.0},   // 2 bow, like a banana
+    {0.7, 0.85, 0.35}, // 3 boomerang, dark in front and fading to the rear
+    {2.0, 0.6, 0.35},  // 4 bow, dark in front and fading to the rear
+};
+static_assert(sizeof(SHAPES) / sizeof(SHAPES[0]) == LAST_SHAPE + 1, "ring_shape");
+
+void AddPixel(std::vector<RingPixel> &out, const DisruptingSettings &s, const Point &centre, INT32 x, INT32 y,
+              double cover, double light)
+{
+    RingPixel pixel;
+    pixel.x = INT16(centre.x + x);
+    pixel.y = INT16(centre.y + y);
+    pixel.alpha = UINT16(Limit(Round(cover * double(s.shadow ? s.darkness : s.alpha) * 2.56), 0, 256));
+    pixel.light = s.shadow ? UINT8(0) : UINT8(Limit(Round(light * 110.0), 0, 255));
+    if (pixel.alpha)
+        out.push_back(pixel);
+}
+
+// (dirX, dirY) is the way the ray goes, `size` the length across it, `line` the thickness.
+void AddBoomerang(std::vector<RingPixel> &out, const DisruptingSettings &s, const Point &centre, double size,
+                  double line, double dirX, double dirY)
+{
+    const RingShape &shape = SHAPES[s.shape];
+    const double half = (std::max)(0.8, line / 2.0);
+    const double arm = (std::max)(1.0, size / 2.0 - half * shape.tip); // the round ends belong to the length
+    const double depth = size * double(s.flatness) / 100.0;            // from the elbow back to the arms' ends
+    const double e = shape.elbow;
+    const double bowEnd = std::sqrt(1.0 + e * e) - e;
+    // The middle of the line as a chain of points from one end to the other, each with its half thickness there.
+    constexpr INT32 PARTS = 16;
+    double ahead[PARTS + 1], across[PARTS + 1], thick[PARTS + 1];
+    for (INT32 i = 0; i <= PARTS; ++i)
+    {
+        const double t = double(2 * i - PARTS) / double(PARTS); // -1 .. 1
+        across[i] = t * arm;
+        ahead[i] = depth * (0.4 - (std::sqrt(t * t + e * e) - e) / bowEnd); // the picture's middle is on the point
+        thick[i] = half * (1.0 - (1.0 - shape.tip) * t * t);
+    }
+    const INT32 reach = INT32(arm + depth + half + 2.0);
+    for (INT32 y = -reach; y <= reach; ++y)
+        for (INT32 x = -reach; x <= reach; ++x)
+        {
+            const double u = double(x) * dirX + double(y) * dirY;
+            const double v = double(y) * dirX - double(x) * dirY;
+            double outside = 1e9, side = 0.0; // pixels beyond the edge (< 0: inside); -1 rear edge .. 1 front edge
+            for (INT32 i = 0; i < PARTS; ++i)
+            {
+                const double du = ahead[i + 1] - ahead[i], dv = across[i + 1] - across[i];
+                const double k = (std::max)(
+                    0.0, (std::min)(1.0, ((u - ahead[i]) * du + (v - across[i]) * dv) / (du * du + dv * dv)));
+                const double pu = u - ahead[i] - k * du, pv = v - across[i] - k * dv;
+                const double distance = std::sqrt(pu * pu + pv * pv);
+                const double here = thick[i] + k * (thick[i + 1] - thick[i]);
+                if (distance - here < outside)
+                {
+                    outside = distance - here;
+                    side = (pu * dv - pv * du) / std::sqrt(du * du + dv * dv) / here;
+                }
+            }
+            const double cover = (std::min)(1.0, 0.5 - outside);
+            if (cover <= 0.0)
+                continue;
+            side = (std::max)(-1.0, (std::min)(1.0, side));
+            const double strength = shape.back + (1.0 - shape.back) * (side + 1.0) / 2.0;
+            AddPixel(out, s, centre, x, y, cover * strength, (std::min)(1.0, -outside / half));
+        }
+}
+
+// One ring seen at an angle: an ellipse, narrow along (dirX, dirY).
+void AddRing(std::vector<RingPixel> &out, const DisruptingSettings &s, const Point &centre, double size, double line,
+             double dirX, double dirY)
 {
     const double across = (std::max)(1.0, size / 2.0);
     const double along = (std::max)(1.0, across * double(s.flatness) / 100.0);
-    const double half = double(s.thickness) / 2.0;
+    const double half = line / 2.0;
     const INT32 reach = INT32(across + half + 2.0);
     for (INT32 y = -reach; y <= reach; ++y)
         for (INT32 x = -reach; x <= reach; ++x)
@@ -1125,15 +1222,11 @@ void AddRing(std::vector<RingPixel> &out, const DisruptingSettings &s, const Poi
             // Distance to the ellipse: |d - 1| over the steepness of d there.
             const double slope = std::sqrt(u * u / (along * along) + v * v / (across * across)) / d;
             const double distance = std::fabs(d - 1.0) / slope;
-            const double cover = (std::min)(1.0, half + 0.5 - distance);
-            if (cover <= 0.0)
-                continue;
-            RingPixel pixel;
-            pixel.x = INT16(centre.x + x);
-            pixel.y = INT16(centre.y + y);
-            pixel.alpha = UINT16(Limit(Round(cover * double(s.alpha) * 2.56), 0, 256));
-            pixel.light = UINT8(Limit(Round((1.0 - distance / (half + 0.5)) * 110.0), 0, 255));
-            out.push_back(pixel);
+            // A colour: full up to the edge. A shadow: darkest in the middle, fading to both sides.
+            const double cover =
+                s.shadow ? 1.5 * (1.0 - distance / (half + 1.0)) : (std::min)(1.0, half + 0.5 - distance);
+            if (cover > 0.0)
+                AddPixel(out, s, centre, x, y, (std::min)(cover, 1.0), 1.0 - distance / (half + 0.5));
         }
 }
 
@@ -1146,20 +1239,44 @@ bool PlayDrawnRings(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX
     toX += r.shiftX;
     fromY += r.shiftY;
     toY += r.shiftY;
-    const std::vector<Point> centres = RingCentres(r, fromX, fromY, toX, toY);
-    const INT32 count = INT32(centres.size());
     const double dx = double(toX - fromX);
     const double dy = double(toY - fromY);
     const double distance = std::sqrt(dx * dx + dy * dy);
-    const double dirX = distance > 0.0 ? dx / distance : 1.0;
-    const double dirY = distance > 0.0 ? dy / distance : 0.0;
+    // The size and the thickness grow on the way from the hand (part 0) to the target (1); the line of a small picture
+    // gets thinner, but never thinner than 2 pixels.
+    const auto sizeAt = [&](double part) { return s.sizeStart + (s.sizeEnd - s.sizeStart) * part; };
+    const auto lineAt = [&](double part) {
+        return (std::max)((std::min)(2.0, double(s.thickness)),
+                          double(s.thickness) * sizeAt(part) / double((std::max)(s.sizeStart, s.sizeEnd)));
+    };
+    std::vector<Point> centres;
+    if (s.gap > 0)
+    {
+        // Steps that grow with the pictures, counted from the target.
+        double step = 0.0;
+        for (double at = distance; centres.empty() || (at >= step && at >= r.skipStart && centres.size() < 200); at -= step)
+        {
+            const double part = distance > 0.0 ? at / distance : 1.0;
+            centres.push_back({Round(fromX + dx * part), Round(fromY + dy * part)});
+            step = (std::max)(3.0, lineAt(part) * (1.0 + double(s.gap) / 100.0));
+        }
+        std::reverse(centres.begin(), centres.end());
+    }
+    else
+        centres = RingCentres(r, fromX, fromY, toX, toY);
+    const INT32 count = INT32(centres.size());
+    const bool turn = s.turn && distance > 0.0;
+    const double dirX = turn ? dx / distance : dx < 0.0 ? -1.0 : 1.0; // not turned: mirrored, as in Heroes II
+    const double dirY = turn ? dy / distance : 0.0;
 
     std::vector<RingPixel> pixels;
     std::vector<size_t> ends; // pixels of ring i: ends[i - 1] .. ends[i]
     for (INT32 i = 0; i < count; ++i)
     {
-        const double part = count > 1 ? double(i) / double(count - 1) : 1.0;
-        AddRing(pixels, s, centres[size_t(i)], s.sizeStart + (s.sizeEnd - s.sizeStart) * part, dirX, dirY);
+        const Point &centre = centres[size_t(i)];
+        const double x = double(centre.x - fromX), y = double(centre.y - fromY);
+        const double part = distance > 0.0 ? (std::min)(1.0, std::sqrt(x * x + y * y) / distance) : 1.0;
+        (s.shape ? AddBoomerang : AddRing)(pixels, s, centre, sizeAt(part), lineAt(part), dirX, dirY);
         ends.push_back(pixels.size());
     }
 
@@ -1171,23 +1288,27 @@ bool PlayDrawnRings(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX
         return false;
     }
     UINT colour[256];
-    for (INT32 i = 0; i < 256; ++i)
-        colour[i] = MakeColour(s.red + (255 - s.red) * i / 255, s.green + (255 - s.green) * i / 255,
+    for (INT32 i = 0; i < 256; ++i) // blending with black takes light away: a shadow
+        colour[i] = s.shadow ? 0u : MakeColour(s.red + (255 - s.red) * i / 255, s.green + (255 - s.green) * i / 255,
                                s.blue + (255 - s.blue) * i / 255, canvas.pixelSize);
 
     char text[256];
     std::snprintf(text, sizeof(text),
-                  "disrupting ray: spell %d, %d rings drawn by the plugin from %d,%d to %d,%d; battlefield at %d,%d of "
+                  "disrupting ray: spell %d, %d %s pictures (shape %d) drawn by the plugin from %d,%d to %d,%d; battlefield at %d,%d of "
                   "the buffer (background matches: corner %d, window %d of %d)",
-                  cast.spell, count, fromX, fromY, toX, toY, canvas.offsetX, canvas.offsetY, canvas.matchesCorner,
-                  canvas.matchesWindow, canvas.samples);
+                  cast.spell, count, s.shadow ? "shadow" : "coloured", s.shape, fromX, fromY, toX, toY,
+                  canvas.offsetX, canvas.offsetY, canvas.matchesCorner, canvas.matchesWindow, canvas.samples);
     LogPlay(text);
 
+    // Where pictures overlap only the strongest counts: standing close together they stay a shadow, not a black bar.
+    const INT32 width = canvas.right - canvas.left;
+    std::vector<RingPixel> strongest(size_t(width) * size_t(canvas.bottom - canvas.top));
     const INT32 total = ((count - 1) / r.ringsPerStep) * r.spawnEvery + 1 + r.endHold;
     for (INT32 t = 0; t < total; ++t)
     {
         if (t > 0)
             Redraw(combat, 0, r.frameMs, 1);
+        std::memset(&strongest[0], 0, strongest.size() * sizeof(strongest[0]));
         for (INT32 i = 0; i < count; ++i)
         {
             const INT32 age = t - (i / r.ringsPerStep) * r.spawnEvery;
@@ -1200,11 +1321,18 @@ bool PlayDrawnRings(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX
                 const RingPixel &p = pixels[k];
                 if (p.x < canvas.left || p.x >= canvas.right || p.y < canvas.top || p.y >= canvas.bottom)
                     continue;
+                RingPixel &there = strongest[size_t(p.y - canvas.top) * size_t(width) + size_t(p.x - canvas.left)];
+                if (p.alpha > there.alpha)
+                    there = p;
+            }
+        }
+        for (const RingPixel &p : strongest)
+            if (p.alpha)
+            {
                 UINT8 *at = canvas.base + p.y * canvas.pitch + p.x * canvas.pixelSize;
                 WritePixel(at, canvas.pixelSize,
                            Blend(ReadPixel(at, canvas.pixelSize), colour[p.light], p.alpha, canvas.pixelSize));
             }
-        }
         ShowBattlefield(combat);
     }
     Redraw(combat, 1, 0, 0);
@@ -1214,8 +1342,14 @@ bool PlayDrawnRings(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX
 // ------------------------------------------------------------------------------------------------
 // Disrupting Ray: the target ripples
 // ------------------------------------------------------------------------------------------------
-// Heroes II (fheroes2, createRippleEffect): row y of the creature's picture is moved sideways by
-//   amplitude * sin(2 pi y / 60 - 0.4 * picture),  amplitude = min(picture, 60 - picture) / 3, at most 3 pixels.
+// Heroes II (combatManager::RippleCreature with its last argument 0). For i = 10, 12 .. 68:
+//   swing = |20 - i % 40| - 10                      0, down to -10, up to 10, down to -10, back to about 0
+//   size  = (0.05 * (7 - (i - 10) / 10) + 0.3) * swing      6, 5 and 4 pixels at the three turning points
+//   row r from the top of the creature: n = 2 i - 5 - r; moved by trunc(size * wave(n)) pixels when n >= 0,
+//   wave(n) = 2 * (sin((n % 62) / 20) - 0.5)        a row of arches, 62 pixels each
+// So the wave starts at the head and runs 4 pixels down per picture. The pictures in the middle in which nothing moves
+// (i = 30, 50) are left out, as there. 20 ms each in the code, but drawing surely added to that on the computers of
+// the time (fheroes2 takes 1.5 s for the whole). Hence 40 ms.
 // The battlefield is drawn anew for every picture. While the game draws the target (army::drawToBuffer), the plugin
 // keeps the pixels that were there before, lets the game draw, takes every pixel that changed as the creature (its
 // shadow and outline too) and puts it back moved. So stacks, obstacles and walls in front of the target stay in front.
@@ -1223,11 +1357,23 @@ struct Wobble
 {
     const H3CombatCreature *target = nullptr; // nullptr = nothing ripples
     BattleCanvas canvas;
-    INT32 amplitude = 0;
-    double phase = 0.0;
+    INT32 step = 0;  // the i above
     INT32 moved = 0; // pixels of the creature in the last picture
 };
 Wobble wobble;
+
+// How far row `row` of the creature (0 = its top) is moved in picture `step`.
+INT32 WobbleShift(INT32 step, INT32 row, INT32 strength)
+{
+    const INT32 n = 2 * step - 5 - row;
+    if (n < 0 || n >= 480)
+        return 0;
+    const INT32 swing = std::abs(20 - step % 40) - 10;
+    // float, as there: the rows that end exactly on a whole pixel stay the same ones.
+    const float size = float((double(7 - (step - 10) / 10) * double(0.05f) + double(0.3f)) * double(swing));
+    const float wave = float((std::sin(double(n % 62) / 20.0) - 0.5) * 2.0);
+    return INT32(double(wave) * double(size) * double(strength) / 100.0);
+}
 
 constexpr INT32 WOBBLE_LEFT = 300, WOBBLE_RIGHT = 300, WOBBLE_UP = 320, WOBBLE_DOWN = 160; // around drawToBuffer's x, y
 
@@ -1271,15 +1417,16 @@ void __stdcall DrawStackHook(HiHook *hook, H3CombatCreature *stack, INT32 x, INT
         return;
     static std::vector<UINT8> drawn;
     drawn.resize(rowBytes);
+    INT32 head = -1; // the creature's top row
     for (INT32 row = 0; row < height; ++row)
     {
         UINT8 *const line = corner + row * c.pitch;
         const UINT8 *const old = &before[row * rowBytes];
         if (std::memcmp(line, old, rowBytes) == 0)
             continue;
-        const INT32 shift = Round(double(wobble.amplitude) *
-                                  std::sin(2.0 * PI * double(top + row) / double(settings.disrupting.wobblePeriod) +
-                                           wobble.phase));
+        if (head < 0)
+            head = row;
+        const INT32 shift = WobbleShift(wobble.step, row - head, settings.disrupting.wobbleStrength);
         std::memcpy(&drawn[0], line, rowBytes);
         std::memcpy(line, old, rowBytes);
         for (INT32 column = 0; column < width; ++column)
@@ -1305,32 +1452,34 @@ bool PlayWobble(H3CombatManager *combat, const H3CombatCreature *target)
         return false;
     }
     INT32 firstMoved = 0;
-    for (INT32 f = 1; f < s.wobbleFrames; ++f)
-    {
+    const auto draw = [&](INT32 step, INT32 delayMs) {
         wobble.target = target;
-        // Grows over the first 15 % of the pictures and fades over the last 15 %: with 60 pictures and 3 pixels exactly
-        // the Heroes II values above.
-        const double nearEnd = double((std::min)(f, s.wobbleFrames - f)) / (0.15 * double(s.wobbleFrames));
-        wobble.amplitude = INT32((std::min)(1.0, nearEnd) * double(s.wobbleAmplitude) + 1e-6);
-        wobble.phase = -double(s.wobbleSpeed) / 100.0 * double(f);
+        wobble.step = step;
         wobble.moved = 0;
-        Redraw(combat, 0, s.wobbleFrameMs, 1);
+        Redraw(combat, 0, delayMs, 1);
         wobble.target = nullptr;
-        if (f == 1)
+    };
+    for (INT32 step = 10; step < 70; step += 2)
+    {
+        if (step > 20 && step < 60 && step % 20 == 10)
+            continue; // nothing is moved in these
+        draw(step, s.wobbleMs);
+        if (step == 10)
         {
             firstMoved = wobble.moved;
             char text[256];
             std::snprintf(text, sizeof(text),
-                          "disrupting ray: the target at %d,%d ripples, %d pictures, %d pixels of it found; battlefield "
-                          "at %d,%d of the buffer",
-                          target->GetX(), target->GetY(), s.wobbleFrames - 1, firstMoved, wobble.canvas.offsetX,
-                          wobble.canvas.offsetY);
+                          "disrupting ray: the target at %d,%d ripples, %d pixels of it found; battlefield at %d,%d of "
+                          "the buffer",
+                          target->GetX(), target->GetY(), firstMoved, wobble.canvas.offsetX, wobble.canvas.offsetY);
             LogPlay(text);
             if (!firstMoved)
                 break; // the stack is drawn some other way: do not wait for nothing
         }
         ShowBattlefield(combat);
     }
+    if (firstMoved)
+        Wait(ScaledDelay(s.wobbleHoldMs));
     Redraw(combat, 1, 0, 0);
     return firstMoved > 0;
 }
