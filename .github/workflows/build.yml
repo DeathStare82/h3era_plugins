@@ -12,7 +12,7 @@ jobs:
 
       - uses: microsoft/setup-msbuild@v2
 
-      - name: Build EnhancedCreatureInformation (x86 Release)
+      - name: Build Combat_MVStackInfoDlg (unit info window, x86 Release)
         shell: cmd
         run: msbuild Interface_EnhancedCreatureInformation\Interface_EnhancedCreatureInformation.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\creature_info\ /v:minimal
 
@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: new_battle_interface_dlg
+          name: Combat_MVStackInfoDlg
           path: |
             out/creature_info/*.dll
             out/creature_info/*.era
