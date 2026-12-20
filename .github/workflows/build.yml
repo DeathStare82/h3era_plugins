@@ -40,12 +40,20 @@ jobs:
             dumpbin /headers /dependents "%%f" | findstr /i /c:"machine" /c:".dll" /c:"subsystem"
           )
 
+      # 모드 폴더에 그대로 풀 수 있는 모양으로 묶기: eraplugins\*.era + Lang\*.json
+      - name: Package Combat_MVStackInfoDlg (mod folder layout)
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\stack_info\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\stack_info\Lang"
+          for %%f in ("%GITHUB_WORKSPACE%\out\creature_info\*.era" "%GITHUB_WORKSPACE%\out\creature_info\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\stack_info\eraplugins\"
+          copy /y "Interface_EnhancedCreatureInformation\Lang\combat_mvstackinfodlg.json" "%GITHUB_WORKSPACE%\package\stack_info\Lang\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\stack_info"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Combat_MVStackInfoDlg
-          path: |
-            out/creature_info/*.dll
-            out/creature_info/*.era
+          path: package/stack_info/
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
@@ -237,4 +245,30 @@ jobs:
         with:
           name: spell_effects
           path: package/spell_effects/
+          if-no-files-found: error
+
+      # 전투 옵션 창 플러그인(Combat_MVBattleOptions): 체력바 체크 상자, 퀵 전투, 전투 재시작. 앞 단계가 실패해도 이 세 단계는 실행됨
+      - name: Build MVBattleOptions (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild Combat_MVBattleOptions\Combat_MVBattleOptions.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\mv_battle_options\ /v:minimal
+
+      - name: Package MVBattleOptions (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\mv_battle_options\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_battle_options\Lang"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_battle_options\pac"
+          for %%f in ("%GITHUB_WORKSPACE%\out\mv_battle_options\*.era" "%GITHUB_WORKSPACE%\out\mv_battle_options\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_battle_options\eraplugins\"
+          copy /y "Combat_MVBattleOptions\Lang\mv_battle_options.json" "%GITHUB_WORKSPACE%\package\mv_battle_options\Lang\"
+          copy /y "Combat_MVBattleOptions\Data\*.def" "%GITHUB_WORKSPACE%\package\mv_battle_options\pac\"
+          copy /y "Combat_MVBattleOptions\README_KO.md" "%GITHUB_WORKSPACE%\package\mv_battle_options\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\mv_battle_options"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mv_battle_options
+          path: package/mv_battle_options/
           if-no-files-found: error
