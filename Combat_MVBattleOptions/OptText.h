@@ -39,6 +39,13 @@ constexpr Entry HEALTH_LABEL = {"mv_battle_options.health_bar.label",
 constexpr Entry HEALTH_HINT = {"mv_battle_options.health_bar.hint",
     "{\303\274\267\302\271\331}\n\n\300\257\264\326 \274\366 \307\245\275\303\277\241 \270\307 \276\325 \300\257\264\326\300\307 \263\262\300\272 \273\375\270\355\267\302\300\273 \270\267\264\353\267\316 \272\270\277\251 \301\335\264\317\264\331. \273\366\260\372 \263\364\300\314\264\302 \277\300\270\245\302\312\300\307 \273\363\274\274 \277\311\274\307 \271\366\306\260\277\241\274\255 \271\331\262\337\264\317\264\331."};
 
+// 음악 볼륨 (왼쪽 두 번째 막대의 제목. 게임의 글이 비어 있을 때만 넣는다)
+constexpr Entry MUSIC_TITLE = {"mv_battle_options.volume.music_title",
+    "\300\275\276\307 \272\274\267\375"};
+// 효과음 볼륨 (왼쪽 세 번째 막대의 제목)
+constexpr Entry SOUND_TITLE = {"mv_battle_options.volume.sound_title",
+    "\310\277\260\372\300\275 \272\274\267\375"};
+
 inline const char *Get(const Entry &entry)
 {
     const char *text = Era::tr(entry.key);

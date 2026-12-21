@@ -4,7 +4,8 @@
 
 | 바뀐 곳 | 내용 |
 |---|---|
-| 유닛 정보 | "모든 자료", "마법 주문만" 두 줄을 없애고 **체력바** 한 줄만 둡니다. 왼쪽 체크 상자로 바로 켜고 끄며, 오른쪽 그림 버튼은 원래의 상세 옵션 창을 엽니다. 배너는 항상 "모든 자료"(큰 배너)로 나옵니다. |
+| 유닛 정보 | "모든 자료", "마법 주문만" 두 줄을 없애고 **체력바** 한 줄만 둡니다. 왼쪽 체크 상자(게임의 원래 체크 상자 그림)로 바로 켜고 끄며, 글씨 바로 오른쪽의 그림 버튼은 원래의 상세 옵션 창을 엽니다. 창 그림에 새겨진 빈 네모 두 칸은 바로 옆 가죽 그림을 복사해 덮습니다. 배너는 항상 "모든 자료"(큰 배너)로 나옵니다. |
+| 볼륨 막대 | 왼쪽 두 번째·세 번째 막대의 제목이 비어 있으면 "음악 볼륨", "효과음 볼륨"을 넣습니다. 게임의 글(GenrlTxt.txt)에 제목이 있으면 그것을 그대로 둡니다. |
 | QUICK BATTLE | 확인 메시지에서 예를 누르면 설치된 플러그인의 Q 키 기능을 그대로 실행합니다. |
 | RESET BATTLE | 확인 메시지에서 예를 누르면 승패를 가리지 않고 그 자리에서 전투 시작 전으로 되돌아가 처음부터 다시 싸웁니다. |
 
@@ -17,8 +18,10 @@
 | Q | QUICK BATTLE | 빠른 전투 (원래 플러그인의 기능 그대로) |
 | B | RESET BATTLE | 전투 재시작 확인 메시지 |
 | D | DEFAULT | (게임 원래 기능: 방어) |
+| N | — | 지도에서 N을 누를 때와 같은 질문 뒤 새 게임 화면으로 (Ctrl+N은 묻지 않음) |
 
 Shift, Ctrl, Alt와 함께 누른 B는 건드리지 않습니다. 네트워크에서 사람끼리 싸울 때도 B 키는 동작하지 않습니다.
+N 키는 지도에서처럼 네트워크 게임과 핫시트 게임에서는 동작하지 않습니다. 질문 글은 게임의 GenrlTxt.txt 69번째 줄(지도의 N과 같은 글)입니다.
 
 ## 파일을 넣는 곳
 
@@ -42,6 +45,8 @@ Shift, Ctrl, Alt와 함께 누른 B는 건드리지 않습니다. 네트워크�
 | `restart.not_possible` | 다시 시작할 수 없을 때 (예: 네트워크에서 사람끼리의 전투) |
 | `health_bar.label` | 체크 상자 옆의 글씨 |
 | `health_bar.hint` | 체크 상자 오른쪽 클릭 설명 |
+| `volume.music_title` | 두 번째 막대의 제목 (게임의 제목이 비어 있을 때만) |
+| `volume.sound_title` | 세 번째 막대의 제목 (게임의 제목이 비어 있을 때만) |
 
 - `\n`은 줄바꿈, `{글}`은 노란 글씨입니다.
 - 항목을 지우거나 json이 없으면 플러그인 안의 기본 글이 나옵니다.
@@ -52,7 +57,7 @@ Q 키를 직접 눌렀을 때의 메시지는 이 파일이 아니라 원래 플
 
 ERA에 들어 있는 것들이라 보통은 그대로 두면 됩니다.
 
-- 체력바: `Gameplay_GameplayEnhancementPlugin.era` (옛 이름 `GameplayEnhancementsPlugin.era`). 없으면 유닛 정보의 원래 두 줄이 그대로 남습니다.
+- 체력바: `Gameplay_GameplayEnhancementPlugin.era` (옛 이름 `GameplayEnhancementsPlugin.era`) 또는 ERA 2.268부터의 `ERA_SystemOptionsExtension.era`. 체크 상자는 설치된 쪽의 스위치를 모두 함께 켜고 끕니다(게임 강화 플러그인은 `Runtime\game_enhancement_mod.ini`, 시스템 옵션 플러그인은 자기 설정 파일에 저장). 둘 다 없으면 유닛 정보의 원래 두 줄이 그대로 남습니다.
 - Q 키: `wog native dialogs.era`. 없으면 QUICK BATTLE이 "할 수 없습니다" 메시지를 보여 줍니다.
 - 전투 다시하기: `BattleReplay.era` 또는 `Combat_BattleReplay.era`. 없으면 RESET BATTLE이 "할 수 없습니다" 메시지를 보여 줍니다.
 
@@ -64,4 +69,12 @@ ERA 2.255부터는 전투 옵션 창 자체가 새 "시스템 옵션" 창(`ERA_S
 2. 승패 처리(경험치, 전리품, 해골 부활, 결과 창, 패배 음악)를 거치지 않고 전장을 바로 닫습니다.
 3. 다시하기 플러그인이 전투 전에 저장해 둔 영웅, 부대, 지휘관, 금을 되돌리고 전투를 다시 엽니다.
 
-ERM에서는 `OnBeforeBattleReplay`와 `OnBattleReplay`가 나옵니다. `OnBeforeBattle`, `OnAfterBattle` 계열은 나오지 않습니다(결과 창의 다시하기 버튼과 같습니다). 전투 중에 ERM 변수에 기록한 것이 있으면 `!?FU(OnBattleReplay);`에서 처음 값으로 돌려 놓으세요.
+ERM 트리거는 결과 창의 다시하기 버튼을 눌렀을 때와 똑같습니다.
+
+| 트리거 | 재시작할 때 |
+|---|---|
+| `!?BF`(OnSetupBattlefield), OnBeforeBattlefieldVisible, OnBattlefieldVisible, `!?BR`와 전투 중의 모든 트리거 | 다시 뜹니다 |
+| OnBeforeBattleReplay, OnBattleReplay | 뜹니다 |
+| OnBeforeBattle 계열(`!?BA0`), OnAfterBattle 계열(`!?BA1`) | 뜨지 않습니다 |
+
+그래서 `!?BF`에서 값을 정하는 스크립트는 고칠 것이 없습니다. OnBeforeBattle 계열에서만 값을 정하고 전투 중에 그 값을 바꾸는 경우에만 `!?FU(OnBattleReplay);`가 필요합니다.
