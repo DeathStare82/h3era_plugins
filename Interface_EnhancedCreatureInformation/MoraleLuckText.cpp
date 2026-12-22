@@ -12,10 +12,13 @@ using namespace h3;
 // 게임은 영웅의 사기·행운 요인 설명을 이렇게 만든다 (hero::getMoraleDescription / getLuckDescription):
 //   요인마다 arraytxt.txt 의 한 줄을 붙이고("초급 지휘력 +1") 그 수치를 더해 간다. 기술 줄의 수치는 1/2/3 으로 고정이다.
 //   마지막에 "영웅의 수치(hero::getMorale / getLuck) - 더한 값"이 남으면 "다음 전투까지 일시적으로 +1" 줄을 붙인다.
-//   영웅의 수치는 기술 표(0x63E9A8 / 0x63E998)를 읽는다.
-// 여기서는 게임이 만든 글을 받아, 기술 줄의 숫자를 json 의 수치로 바꾸고 마지막 줄을 다시 계산한다.
-// 마지막 줄에서는 게임의 표 때문에 생긴 차이(표의 수치 - 1/2/3)만 뺀다. 모드가 표를 2/4/6 으로 바꿨으면 그 차이가
-// 사라지고, 표를 그대로 두고 다른 곳에서 2/4/6 을 쓰면 게임의 나머지(진짜 일시적인 효과)가 그대로 남는다.
+// 모드가 지휘력·행운을 다른 곳에서 계산하면(영웅의 수치에는 기술이 빠지고 전투에서 2/4/6 이 더해지는 식) 이 나머지가
+// 기술 몫만큼 틀어져서, 아무 일도 없었는데 "-3 다음 전투까지 일시적으로" 같은 줄이 생긴다.
+// 그래서 여기서는 게임이 만든 글을 받아,
+//   1) 기술 줄의 숫자를 json 의 수치로 바꾸고,
+//   2) 마지막 "일시적으로" 줄을 떼어 낸 뒤, 영웅에게 정말 있는 일시적인 효과로 다시 만든다.
+//      일시적인 효과는 영웅의 moraleBonus / luckBonus 에 쌓인다(사원·샘물·이벤트 등, 0x11A / 0x11B).
+//      방문한 곳은 따로 줄이 있으니(사원 방문 +1 등, 영웅 플래그 0x105) 그 몫을 빼고 남은 것만 적는다.
 namespace
 {
 constexpr DWORD MORALE_DESCRIPTION = 0x4DC590; // std::string hero::getMoraleDescription()
@@ -53,12 +56,6 @@ int WithSpecialty(const Kind &kind, const H3Hero *hero, int power)
     return power;
 }
 
-// 게임이 영웅의 수치를 셀 때 쓰는 값: 기술 표
-int TablePower(const Kind &kind, const H3Hero *hero, int level)
-{
-    return WithSpecialty(kind, hero, reinterpret_cast<const int *>(kind.powerTable)[level]);
-}
-
 // 화면에 적을 값: json 의 "2, 4, 6". 없거나 "0" 이면 게임의 표를 읽는다.
 int SkillPower(const Kind &kind, const H3Hero *hero, int level)
 {
@@ -71,6 +68,35 @@ int SkillPower(const Kind &kind, const H3Hero *hero, int level)
             power = values[level - 1];
     }
     return WithSpecialty(kind, hero, power);
+}
+
+// 방문 플래그와 그 줄의 수치 (게임의 설명 함수와 같은 순서, arraytxt.txt 의 줄과 같은 수치)
+struct Flag
+{
+    DWORD bit;
+    int value;
+};
+constexpr Flag MORALE_FLAGS[] = {{0x2000000, 1}, {0x4, 1},    {0x80, 1},     {0x100, 1},    {0x4000000, 2}, {0x400, -1},
+                                 {0x200, -1},    {0x40, 1},   {0x800, -1},   {0x10000, 1},  {0x4000, 1},    {0x200000, -3}};
+constexpr Flag LUCK_FLAGS[] = {{0x8, 2},          {0x10, 1},   {0x20, -1},   {0x8000000, 1}, {0x10000000, 2},
+                               {0x20000000, 3},   {0x1000, -2}, {0x2000, 1}, {0x8000, 1},    {0x10000, 1}};
+
+template <size_t N> int FlagSum(const DWORD flags, const Flag (&list)[N])
+{
+    int sum = 0;
+    for (const Flag &flag : list)
+        if (flags & flag.bit)
+            sum += flag.value;
+    return sum;
+}
+
+// 영웅에게 있는 일시적인 효과 가운데, 방문한 곳의 줄로 이미 적히지 않은 것
+int TemporaryRest(const Kind &kind, const H3Hero *hero)
+{
+    const DWORD flags = *reinterpret_cast<const DWORD *>(reinterpret_cast<const BYTE *>(hero) + 0x105);
+    if (kind.skill == eSecondary::LEADERSHIP)
+        return hero->moraleBonus - FlagSum(flags, MORALE_FLAGS);
+    return hero->luckBonus - FlagSum(flags, LUCK_FLAGS);
 }
 
 std::string Format(const char *format, int value)
@@ -99,10 +125,7 @@ void FixDescription(const Kind &kind, const H3Hero *hero, H3String *out)
     const int level = hero->secSkill[static_cast<int>(kind.skill)];
     if (level < 1 || level > 3)
         return;
-    const int shown = level; // 게임이 그 줄에 적고 더한 수치
     const int power = SkillPower(kind, hero, level);
-    if (power == shown && TablePower(kind, hero, level) == shown)
-        return;
 
     std::string text = out->String();
     const std::string line = ArrayText(kind.textRow + kind.basicText + level - 1);
@@ -112,7 +135,7 @@ void FixDescription(const Kind &kind, const H3Hero *hero, H3String *out)
         line[sign + 1] < '0' || line[sign + 1] > '9')
         return; // 글이 예상과 다르면 손대지 않는다
 
-    // 마지막의 "일시적으로" 줄을 떼어 내고 남은 수치를 다시 센다
+    // 마지막의 "일시적으로" 줄을 떼어 낸다 (게임이 센 나머지는 쓰지 않는다)
     const char *const positive = ArrayText(kind.textRow + kind.positiveText);
     const char *const negative = ArrayText(kind.textRow + kind.negativeText);
     if (!HasOneNumber(positive) || !HasOneNumber(negative))
@@ -138,8 +161,8 @@ void FixDescription(const Kind &kind, const H3Hero *hero, H3String *out)
         ++digits;
     text.replace(at, line.size(), line.substr(0, sign) + Format("%+d", power) + line.substr(digits));
 
-    // 게임의 나머지에서 표 때문에 생긴 차이만 뺀다 (json 의 수치가 아니라 표의 수치로)
-    rest -= TablePower(kind, hero, level) - shown;
+    // 영웅에게 정말 있는 일시적인 효과만 다시 적는다
+    rest = TemporaryRest(kind, hero);
     if (rest)
         text += Format(rest > 0 ? positive : negative, std::abs(rest));
     out->Assign(text.c_str());

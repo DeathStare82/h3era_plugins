@@ -1,8 +1,10 @@
 #include "BattleOptions.h"
 #include "OptText.h"
 
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 #include <utility>
 
 // Every address was read in the code of the game file that ERA builds h3era.exe from.
@@ -37,7 +39,8 @@ constexpr int ID_QUICK = 31051;
 constexpr int ID_RESTART = 31052;
 constexpr int ID_HEALTH = 31053;
 constexpr int ID_COVER = 31054;
-constexpr int BUTTON_GAP = 12; // between the health bar label and its details button
+constexpr int BUTTON_GAP = 12;  // between the health bar label and its details button
+constexpr int COVER_SHIFT = 90; // where the leather for the two empty boxes is taken from: 90 pixels to the right
 
 constexpr DWORD BUTTON_VTABLE = 0x63BB54;
 constexpr DWORD CUSTOM_BUTTON_VTABLE = 0x63BBBC;
@@ -63,6 +66,7 @@ Action pending = Action::None; // chosen in the window, done after the window is
 bool leaving = false;          // the battle is to be closed without deciding it, to be started again
 bool answerYes = false;        // the question was already asked: answer the installed plugin's own question
 bool answered = false;
+bool newGame = false;          // N was answered: leave for the new game screen after this step of the battle
 
 template <typename T> T &Field(void *object, const DWORD offset)
 {
@@ -79,6 +83,7 @@ void ResetState()
     pending = Action::None;
     leaving = false;
     answerYes = false;
+    newGame = false;
 }
 
 // ------------------------------------------------------------------------------------------------- the health bar switch
@@ -108,7 +113,6 @@ SetStateFunc setState = nullptr;
 GetOptionFunc getOption = nullptr;
 SetOptionFunc setOption = nullptr;
 BOOL *scanned = nullptr;
-bool resolved = false;
 
 H3DlgCustomButton *checkBox = nullptr;
 H3DlgButton_proc detailsProc = nullptr;
@@ -145,17 +149,74 @@ BOOL *EnabledOf(BYTE *object, const DWORD instance, const DWORD moduleBase, cons
     return Between(values[3], -100.0f, 100.0f) ? reinterpret_cast<BOOL *>(object + ENABLED) : nullptr;
 }
 
+// The PE headers of a module in memory, if base really is the start of one.
+const IMAGE_NT_HEADERS32 *Headers(BYTE *base)
+{
+    if (!base || !Readable(base, sizeof(IMAGE_DOS_HEADER)))
+        return nullptr;
+    const auto *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x1000 ||
+        !Readable(base + dos->e_lfanew, sizeof(IMAGE_NT_HEADERS32)))
+        return nullptr;
+    const auto *headers = reinterpret_cast<IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
+    return headers->Signature == IMAGE_NT_SIGNATURE ? headers : nullptr;
+}
+
+// The start of the module that holds an address. Windows is asked first; the memory itself second, so that a
+// module which Windows does not list is found too.
+BYTE *ModuleBaseOf(const void *address)
+{
+    if (!address)
+        return nullptr;
+    HMODULE module = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCSTR>(address), &module) &&
+        module)
+        return reinterpret_cast<BYTE *>(module);
+    MEMORY_BASIC_INFORMATION info;
+    if (!VirtualQuery(address, &info, sizeof(info)) || !info.AllocationBase)
+        return nullptr;
+    BYTE *base = static_cast<BYTE *>(info.AllocationBase);
+    return Headers(base) ? base : nullptr;
+}
+
+// A function the module exports, read from its export table (the same as GetProcAddress, also for such modules).
+void *ExportOf(BYTE *base, LPCSTR name)
+{
+    const IMAGE_NT_HEADERS32 *headers = Headers(base);
+    if (!headers)
+        return nullptr;
+    const IMAGE_DATA_DIRECTORY &dir = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!dir.VirtualAddress || !dir.Size || !Readable(base + dir.VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY)))
+        return nullptr;
+    const auto *table = reinterpret_cast<IMAGE_EXPORT_DIRECTORY *>(base + dir.VirtualAddress);
+    const auto *names = reinterpret_cast<DWORD *>(base + table->AddressOfNames);
+    const auto *ordinals = reinterpret_cast<WORD *>(base + table->AddressOfNameOrdinals);
+    const auto *functions = reinterpret_cast<DWORD *>(base + table->AddressOfFunctions);
+    if (!Readable(names, 4 * table->NumberOfNames) || !Readable(ordinals, 2 * table->NumberOfNames) ||
+        !Readable(functions, 4 * table->NumberOfFunctions))
+        return nullptr;
+    for (DWORD i = 0; i < table->NumberOfNames; ++i)
+    {
+        const char *exported = reinterpret_cast<const char *>(base + names[i]);
+        if (!Readable(exported, 1) || lstrcmpA(exported, name))
+            continue;
+        if (ordinals[i] >= table->NumberOfFunctions)
+            return nullptr;
+        const DWORD rva = functions[ordinals[i]];
+        if (!rva || (rva >= dir.VirtualAddress && rva < dir.VirtualAddress + dir.Size))
+            return nullptr; // forwarded to another module
+        return base + rva;
+    }
+    return nullptr;
+}
+
 // Looks for the object in the writable sections of the plugin's module.
 BOOL *Find(BYTE *base)
 {
     const DWORD instance = reinterpret_cast<DWORD>(globalPatcher->GetInstance(HEALTH_INSTANCE));
-    if (!instance || !base || !Readable(base, sizeof(IMAGE_DOS_HEADER)))
-        return nullptr;
-    const auto *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || !Readable(base + dos->e_lfanew, sizeof(IMAGE_NT_HEADERS32)))
-        return nullptr;
-    const auto *headers = reinterpret_cast<IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
-    if (headers->Signature != IMAGE_NT_SIGNATURE)
+    const IMAGE_NT_HEADERS32 *headers = Headers(base);
+    if (!instance || !headers)
         return nullptr;
     const DWORD moduleBase = reinterpret_cast<DWORD>(base);
     const DWORD moduleEnd = moduleBase + headers->OptionalHeader.SizeOfImage;
@@ -187,53 +248,59 @@ BOOL *Find(BYTE *base)
     return nullptr;
 }
 
-HMODULE ModuleOf(const void *address)
+bool Exists()
 {
-    HMODULE module = nullptr;
-    if (address)
-        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           static_cast<LPCSTR>(address), &module);
-    return module;
+    return getState || getOption || scanned;
 }
 
+// What was found, for the log: { button function, its module, the way the switch was found }.
+struct Report
+{
+    const void *buttonProc = nullptr;
+    BYTE *owner = nullptr;
+    bool exports = false, option = false, scan = false, instance = false;
+} report;
+
 // buttonProc: the click function of the details button, if there is one; it tells which plugin put the button.
+// Tried at every opening of the window until the switch is found.
 void Resolve(const void *buttonProc)
 {
-    if (resolved)
+    if (Exists())
         return;
-    resolved = true;
-
-    const HMODULE owner = ModuleOf(buttonProc);
+    BYTE *owner = ModuleBaseOf(buttonProc);
     if (owner)
     {
-        auto get = reinterpret_cast<GetStateFunc>(GetProcAddress(owner, "GetState"));
-        auto set = reinterpret_cast<SetStateFunc>(GetProcAddress(owner, "SetState"));
+        auto get = reinterpret_cast<GetStateFunc>(ExportOf(owner, "GetState"));
+        auto set = reinterpret_cast<SetStateFunc>(ExportOf(owner, "SetState"));
         if (get && set)
         {
             getState = get;
             setState = set;
         }
     }
-    for (const HMODULE module : {owner, GetModuleHandleA(OPTIONS_MODULE)})
+    BYTE *options = reinterpret_cast<BYTE *>(GetModuleHandleA(OPTIONS_MODULE));
+    for (BYTE *module : {owner, options})
     {
         if (!module || getOption)
             continue;
-        auto get = reinterpret_cast<GetOptionFunc>(GetProcAddress(module, "GetOptionValue"));
-        auto set = reinterpret_cast<SetOptionFunc>(GetProcAddress(module, "SetOptionValue"));
+        auto get = reinterpret_cast<GetOptionFunc>(ExportOf(module, "GetOptionValue"));
+        auto set = reinterpret_cast<SetOptionFunc>(ExportOf(module, "SetOptionValue"));
         if (get && set && get(OPTION) >= 0)
         {
             getOption = get;
             setOption = set;
         }
     }
-    if (owner && !getState && InstanceExists(HEALTH_INSTANCE))
-        scanned = Find(reinterpret_cast<BYTE *>(owner));
+    report.instance = InstanceExists(HEALTH_INSTANCE);
+    if (owner && !getState && report.instance)
+        scanned = Find(owner);
+    report.buttonProc = buttonProc;
+    report.owner = owner;
+    report.exports = getState != nullptr;
+    report.option = getOption != nullptr;
+    report.scan = scanned != nullptr;
 }
 
-bool Exists()
-{
-    return getState || getOption || scanned;
-}
 
 bool IsOn()
 {
@@ -504,33 +571,18 @@ bool Inside(H3DlgItem *picture, const int x, const int y, const int w, const int
            y + h <= picture->GetY() + picture->GetHeight();
 }
 
-// Covers (x, y, w, h) with the picture that is shift pixels to the right of it.
-bool Make(const Window &window, const int x, const int y, const int w, const int h, const int shift)
+// A piece (px, py, w, h) of the window's picture as a 16 / 32 bit picture, drawn by the game's own functions.
+H3LoadedPcx16 *Piece(void *pcx, const DWORD type, const int px, const int py, const int w, const int h)
 {
-    H3DlgItem *picture = window.Find([=](H3DlgItem *it) {
-        const DWORD vtable = Field<DWORD>(it, 0);
-        return (vtable == PCX_ITEM_VTABLE || vtable == PCX16_ITEM_VTABLE) && Field<void *>(it, 0x30) &&
-               Inside(it, x, y, w, h) && Inside(it, x + shift, y, w, h);
-    });
-    if (!picture)
-        return false;
-    void *pcx = Field<void *>(picture, 0x30);
-    const DWORD type = Field<DWORD>(pcx, 0);
-    const int px = x + shift - picture->GetX(), py = y - picture->GetY();
-    if (type != PCX8_VTABLE && type != PCX16_VTABLE && type != PCX24_VTABLE)
-        return false;
-    if (px < 0 || py < 0 || px + w > Field<INT32>(pcx, 0x24) || py + h > Field<INT32>(pcx, 0x28))
-        return false;
-
     H3LoadedPcx16 *piece = H3LoadedPcx16::Create(w, h);
     if (!piece)
-        return false;
+        return nullptr;
     if (!piece->buffer)
     {
         piece->Destroy(TRUE);
-        return false;
+        return nullptr;
     }
-    Field<INT32>(piece, 0x18) = -1; // a picture without a name: the window must not release it
+    Field<INT32>(piece, 0x18) = -1; // a picture without a name: a window must not release it
     if (type == PCX8_VTABLE)
         THISCALL_9(VOID, PCX8_TO_16, pcx, px, py, w, h, piece, 0, 0, FALSE);
     else if (type == PCX16_VTABLE)
@@ -539,6 +591,137 @@ bool Make(const Window &window, const int x, const int y, const int w, const int
     else
         THISCALL_11(VOID, PCX24_TO_16, pcx, px, py, w, h, piece->buffer, 0, 0, piece->width, piece->height,
                     piece->scanlineSize);
+    return piece;
+}
+
+// Pixels of such a picture: 32 bit (HD mod) or 16 bit 565.
+bool Wide()
+{
+    return H3BitMode::Get() == 4;
+}
+
+void GetRgb(H3LoadedPcx16 *pcx, const int x, const int y, float rgb[3])
+{
+    BYTE *row = pcx->buffer + y * pcx->scanlineSize;
+    if (Wide())
+    {
+        const BYTE *p = row + 4 * x; // b, g, r, a
+        rgb[0] = p[2], rgb[1] = p[1], rgb[2] = p[0];
+        return;
+    }
+    const WORD v = reinterpret_cast<const WORD *>(row)[x];
+    rgb[0] = ((v >> 11) & 31) * 255.0f / 31, rgb[1] = ((v >> 5) & 63) * 255.0f / 63, rgb[2] = (v & 31) * 255.0f / 31;
+}
+
+int Channel(const float value, const int top)
+{
+    const float v = value < 0 ? 0 : value > 255 ? 255 : value;
+    return static_cast<int>(v * top / 255 + 0.5f);
+}
+
+void SetRgb(H3LoadedPcx16 *pcx, const int x, const int y, const float rgb[3])
+{
+    BYTE *row = pcx->buffer + y * pcx->scanlineSize;
+    if (Wide())
+    {
+        BYTE *p = row + 4 * x;
+        p[2] = static_cast<BYTE>(Channel(rgb[0], 255)), p[1] = static_cast<BYTE>(Channel(rgb[1], 255));
+        p[0] = static_cast<BYTE>(Channel(rgb[2], 255));
+        return;
+    }
+    reinterpret_cast<WORD *>(row)[x] =
+        static_cast<WORD>((Channel(rgb[0], 31) << 11) | (Channel(rgb[1], 63) << 5) | Channel(rgb[2], 31));
+}
+
+// Seamless cover: the leather from the side, with its brightness bent so that it meets the leather around the
+// place (the differences on the edge, smoothed along the edge, spread inwards as a membrane: Laplace's equation).
+void Blend(H3LoadedPcx16 *result, H3LoadedPcx16 *target, H3LoadedPcx16 *source)
+{
+    const int W = target->width, H = target->height; // the place and the source, each with a 1 pixel edge
+    std::vector<float> d(static_cast<size_t>(W) * H * 3, 0.0f);
+    auto at = [&](const int x, const int y, const int c) -> float & { return d[(static_cast<size_t>(y) * W + x) * 3 + c]; };
+
+    // the edge, going round
+    std::vector<std::pair<int, int>> ring;
+    for (int x = 0; x < W; ++x)
+        ring.emplace_back(x, 0);
+    for (int y = 1; y < H; ++y)
+        ring.emplace_back(W - 1, y);
+    for (int x = W - 2; x >= 0; --x)
+        ring.emplace_back(x, H - 1);
+    for (int y = H - 2; y > 0; --y)
+        ring.emplace_back(0, y);
+    const int n = static_cast<int>(ring.size());
+    std::vector<float> diff(static_cast<size_t>(n) * 3);
+    for (int i = 0; i < n; ++i)
+    {
+        float t[3], s[3];
+        GetRgb(target, ring[i].first, ring[i].second, t);
+        GetRgb(source, ring[i].first, ring[i].second, s);
+        for (int c = 0; c < 3; ++c)
+            diff[i * 3 + c] = t[c] - s[c];
+    }
+    constexpr int SMOOTH = 3;
+    for (int i = 0; i < n; ++i)
+        for (int c = 0; c < 3; ++c)
+        {
+            float sum = 0;
+            for (int k = -SMOOTH; k <= SMOOTH; ++k)
+                sum += diff[((i + k + n) % n) * 3 + c];
+            at(ring[i].first, ring[i].second, c) = sum / (2 * SMOOTH + 1);
+        }
+
+    constexpr int STEPS = 400;
+    constexpr float OMEGA = 1.9f;
+    for (int step = 0; step < STEPS; ++step)
+        for (int y = 1; y < H - 1; ++y)
+            for (int x = 1; x < W - 1; ++x)
+                for (int c = 0; c < 3; ++c)
+                {
+                    const float mean = (at(x - 1, y, c) + at(x + 1, y, c) + at(x, y - 1, c) + at(x, y + 1, c)) / 4;
+                    at(x, y, c) += OMEGA * (mean - at(x, y, c));
+                }
+
+    for (int y = 1; y < H - 1; ++y)
+        for (int x = 1; x < W - 1; ++x)
+        {
+            float s[3];
+            GetRgb(source, x, y, s);
+            for (int c = 0; c < 3; ++c)
+                s[c] += at(x, y, c);
+            SetRgb(result, x - 1, y - 1, s);
+        }
+}
+
+// Covers (x, y, w, h) with the leather that is shift pixels to the right of it.
+bool Make(const Window &window, const int x, const int y, const int w, const int h, const int shift)
+{
+    H3DlgItem *picture = window.Find([=](H3DlgItem *it) {
+        const DWORD vtable = Field<DWORD>(it, 0);
+        return (vtable == PCX_ITEM_VTABLE || vtable == PCX16_ITEM_VTABLE) && Field<void *>(it, 0x30) &&
+               Inside(it, x - 1, y - 1, w + 2, h + 2) && Inside(it, x + shift - 1, y - 1, w + 2, h + 2);
+    });
+    if (!picture)
+        return false;
+    void *pcx = Field<void *>(picture, 0x30);
+    const DWORD type = Field<DWORD>(pcx, 0);
+    const int px = x - picture->GetX(), py = y - picture->GetY();
+    if (type != PCX8_VTABLE && type != PCX16_VTABLE && type != PCX24_VTABLE)
+        return false;
+    if (px < 1 || py < 1 || px + shift + w + 1 > Field<INT32>(pcx, 0x24) || py + h + 1 > Field<INT32>(pcx, 0x28))
+        return false;
+
+    H3LoadedPcx16 *piece = Piece(pcx, type, px + shift, py, w, h);
+    if (!piece)
+        return false;
+    H3LoadedPcx16 *target = Piece(pcx, type, px - 1, py - 1, w + 2, h + 2);
+    H3LoadedPcx16 *source = Piece(pcx, type, px + shift - 1, py - 1, w + 2, h + 2);
+    if (target && source)
+        Blend(piece, target, source);
+    if (target)
+        target->Destroy(TRUE);
+    if (source)
+        source->Destroy(TRUE);
 
     H3DlgPcx16 *shown = H3DlgPcx16::Create(x, y, w, h, ID_COVER, nullptr);
     if (!shown)
@@ -565,12 +748,78 @@ void Release()
 }
 } // namespace cover
 
-// The DEF of the old "all statistics" box (the game's sysopchk.def), so that the new box looks the same.
+// How wide the text really is on the screen: drawn once on a spare picture with the game's own text function
+// (so also with the Korean letters of the font plugin), then the right end of the drawing is looked for.
+int DrawnWidth(H3DlgItem *text)
+{
+    const char *string = TextOf(text);
+    H3Font *font = Field<H3Font *>(text, 0x40);
+    if (!font || !*string)
+        return 0;
+    constexpr int W = 260, H = 30;
+    H3LoadedPcx16 *canvas = H3LoadedPcx16::Create(W, H);
+    if (!canvas)
+        return 0;
+    int right = -1;
+    if (canvas->buffer)
+    {
+        canvas->FillRectangle(0, 0, W, H, 255, 0, 255);
+        canvas->TextDraw(font, string, 0, 0, W, H, eTextColor::REGULAR, eTextAlignment::MIDDLE_LEFT);
+        for (int y = 0; y < H; ++y)
+            for (int x = W - 1; x > right; --x)
+            {
+                float rgb[3];
+                cover::GetRgb(canvas, x, y, rgb);
+                if (rgb[0] < 240 || rgb[1] > 15 || rgb[2] < 240)
+                {
+                    right = x;
+                    break;
+                }
+            }
+    }
+    canvas->Destroy(TRUE);
+    return right + 1;
+}
+
+
+// The DEF of the old "all statistics" box (the game's sysopchk.def), so that the new box looks the same. The window
+// uses it already, so it is surely there.
 LPCSTR BoxDef(H3DlgItem *box)
 {
     void *def = box ? Field<void *>(box, 0x30) : nullptr;
-    LPCSTR name = def ? &Field<char>(def, 4) : nullptr;
-    return name && *name && DefExists(name) ? name : CHECKBOX_DEF;
+    if (!def || !healthBar::Readable(def, 0x14))
+        return CHECKBOX_DEF;
+    const char *name = &Field<char>(def, 4);
+    const int length = lstrlenA(name);
+    return length > 4 && length <= 12 && !lstrcmpiA(name + length - 4, ".def") ? name : CHECKBOX_DEF;
+}
+
+// What happened to the health bar row, written to Runtime\mv_battle_options.log: if the check box does not appear,
+// this file tells why. Written at the first opening of the window, and again whenever the switch is not found.
+void WriteLog(const bool buttonFound, LPCSTR boxDef, const bool boxMade, const bool covered)
+{
+    static bool written = false;
+    if (written && healthBar::Exists())
+        return;
+    written = true;
+    FILE *file = nullptr;
+    if (fopen_s(&file, "Runtime\\mv_battle_options.log", "w") || !file)
+        return;
+    const auto &r = healthBar::report;
+    char path[MAX_PATH] = "?";
+    if (r.owner)
+        GetModuleFileNameA(reinterpret_cast<HMODULE>(r.owner), path, MAX_PATH);
+    fprintf(file, "Combat_MVBattleOptions: health bar row\n");
+    fprintf(file, "details button (HpSttngs.def): %s\n", buttonFound ? "found" : "not found");
+    fprintf(file, "button function: %p, module: %p %s\n", r.buttonProc, static_cast<void *>(r.owner), path);
+    fprintf(file, "instance EraPlugin.CombatHints.daemon_n: %s\n", r.instance ? "yes" : "no");
+    fprintf(file, "GetState/SetState: %s, GetOptionValue/SetOptionValue: %s, memory search: %s\n",
+            r.exports ? "yes" : "no", r.option ? "yes" : "no", r.scan ? "found" : "no");
+    fprintf(file, "switch: %s, state: %s\n", healthBar::Exists() ? "found" : "NOT FOUND",
+            healthBar::Exists() ? (healthBar::IsOn() ? "on" : "off") : "-");
+    fprintf(file, "check box: %s (%s), empty boxes covered: %s\n", boxMade ? "made" : "not made", boxDef,
+            covered ? "yes" : "no");
+    fclose(file);
 }
 
 // The two unit information rows become one row: [box] health bar [details button].
@@ -580,7 +829,10 @@ void ArrangeHealthRow(const Window &window)
     H3DlgItem *button = window.Find(IsHealthButton);
     healthBar::Resolve(button ? reinterpret_cast<const void *>(Field<H3DlgButton_proc>(button, 0x68)) : nullptr);
     if (!all || (!button && !healthBar::Exists()))
+    {
+        WriteLog(button != nullptr, "-", false, false);
         return; // no health bar: the two old rows stay
+    }
 
     const int left = all->GetX(), top = all->GetY();
     const int gap = spells && spells->GetY() > top ? spells->GetY() - top : 30;
@@ -590,17 +842,19 @@ void ArrangeHealthRow(const Window &window)
     Hide(RowText(window, spells));
 
     // Both empty boxes covered: the row goes between them. Otherwise it takes the place of the first row.
-    const bool covered = cover::Make(window, left - 3, top - 3, 38, gap + 31, 44);
+    const bool covered = cover::Make(window, left - 3, top - 3, 38, gap + 31, COVER_SHIFT);
     const int rowY = covered ? top + gap / 2 : top; // the top of the 24 pixel high row
 
     LPCSTR boxDef = BoxDef(all);
-    if (healthBar::Exists() && DefExists(boxDef))
+    if (healthBar::Exists())
     {
         const int state = healthBar::IsOn() ? 1 : 0;
         healthBar::checkBox =
             H3DlgCustomButton::Create(left, rowY, ID_HEALTH, boxDef, healthBar::CheckBoxProc, state, state);
-        window.dlg->AddItem(healthBar::checkBox);
+        if (healthBar::checkBox)
+            window.dlg->AddItem(healthBar::checkBox);
     }
+    WriteLog(button != nullptr, boxDef, healthBar::checkBox != nullptr, covered);
 
     // The label is the text of the old first row, so it has the same letters; a new one if that is not a text.
     H3DlgItem *label = allText;
@@ -616,7 +870,9 @@ void ArrangeHealthRow(const Window &window)
                                   1, -1, 4);
         window.dlg->AddItem(label);
     }
-    const int labelWidth = TextWidth(label);
+    int labelWidth = DrawnWidth(label);
+    if (labelWidth <= 0)
+        labelWidth = TextWidth(label);
 
     if (button)
     {
@@ -810,7 +1066,19 @@ bool IsNewGameKey(const H3Msg *msg)
 void NewGame(const H3Msg *msg)
 {
     if (msg->IsCtrlPressed() || H3Messagebox::Choice(P_GeneralText->GetText(NEW_GAME_QUESTION)))
-        Era::FastQuitToGameMenu(Era::EGameMenuTarget::PAGE_NEW_GAME);
+        newGame = true; // done in BattleLoop, outside the battle's own message handling
+}
+
+// ERA's way of going to a screen of the game menu: an exception that ERA catches around the game loop (Triggers.pas,
+// Splice_ExecuteManager). It is raised here from the battle loop step, above the battle's own code, which must not
+// see it. ERA refuses when it finds no window under the battle screen; then the same exception is raised directly.
+void QuitToNewGame()
+{
+    constexpr DWORD ERA_EXCEPTION = 0x0EEFFFEE;
+    constexpr ULONG_PTR ERA_FAST_QUIT = 1377;
+    Era::FastQuitToGameMenu(Era::EGameMenuTarget::PAGE_NEW_GAME);
+    const ULONG_PTR args[2] = {ERA_FAST_QUIT, static_cast<ULONG_PTR>(Era::EGameMenuTarget::PAGE_NEW_GAME)};
+    RaiseException(ERA_EXCEPTION, 0, 2, args);
 }
 
 int __stdcall PlayerMessage(HiHook *h, H3CombatManager *combat, H3Msg *msg)
@@ -845,6 +1113,11 @@ int __stdcall PlayerMessage(HiHook *h, H3CombatManager *combat, H3Msg *msg)
 int __stdcall BattleLoop(HiHook *h, H3CombatManager *combat, H3Msg *msg)
 {
     const int result = THISCALL_2(int, h->GetDefaultFunc(), combat, msg);
+    if (newGame)
+    {
+        newGame = false;
+        QuitToNewGame();
+    }
     if (!leaving || !combat || !msg)
         return result;
     leaving = false;
