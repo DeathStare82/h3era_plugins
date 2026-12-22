@@ -105,8 +105,7 @@
       "hold_frames": "12",
       "fade_frames": "4",
       "frame_ms": "35",
-      "play_original": "0",
-      "fortune_spell": "0"
+      "play_original": "0"
     }
   }
 }

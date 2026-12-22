@@ -38,11 +38,14 @@
 //                                   TPalette16::AdjustHSV(0.67, 1.0, 2.0, 2.0): every colour becomes a light blue.
 //                                   The plugin changes those four values, so by default the clone keeps its own
 //                                   colours and only gets lighter (as in Heroes II).
-//   Good luck                       army::checkLuck (inlined into the melee and the ranged attack) plays
+//   Good luck                       army::checkLuck (inlined into the melee strike and the shot) plays
 //                                   spellEffect(18 = Fortune, attacker, 100, false): a small rainbow over the stack.
 //                                   The plugin draws the Heroes II rainbow instead: it comes down from the top of the
 //                                   battlefield, off to the stack's own army side, and lands on the lucky stack
-//                                   (see PlayRainbow).
+//                                   (see PlayRainbow). The Fortune spell plays the same animation 18 (spelldefs:
+//                                   SPELL_FORTUNE's effect is eSpellEffectFortune), so the plugin only takes it while
+//                                   a strike or a shot of that very stack runs (doAttack 0x441330 / rangeAttack
+//                                   0x43F620). The spell, ERM's !!BM:V18 and anything else keep the small rainbow.
 //
 // How the game casts (homm3-decomp src/spells.cpp, combatManager::castSpell):
 //   castX, castY = the hand of the battle hero (table of the battle hero DEFs, see HeroHandPoint) or, for a
@@ -69,6 +72,8 @@
 //   army::drawToBuffer    0x43E140 - 0x2E0 = 0x43DE60 (Interface_SpellsDescription "DrawStack")
 //   TPalette16::AdjustHSV 0x522B50 + 0x4F0 = 0x523040 (palette.obj: H3API's 0x522B40, 0x522BC0, 0x522DD0, 0x522E30,
 //                                                      0x522E40 are 0x4F0 above the decomp's TPalette16 functions)
+//   army::doAttack        0x441610 - 0x2E0 = 0x441330 (one melee strike, also retaliations; Combat_MvBattleErm)
+//   army::rangeAttack     0x43F900 - 0x2E0 = 0x43F620 (one shot; Combat_MvBattleErm, Combat_MVStackActions)
 // Before hooking, the plugin checks that castSpell really calls the three functions (call rel32 to each address).
 
 namespace spell_effects
@@ -102,6 +107,10 @@ constexpr UINT HERO_CLASS_TABLE = 0x67DCEC;       // pointer to the class table 
 constexpr UINT DRAW_STACK = 0x43DE60;             // army::drawToBuffer(x, y, numBoxOnly)
 constexpr UINT DRAW_STACK_SIZE = 0x8C0;
 constexpr UINT PALETTE_ADJUST_HSV = 0x523040;     // TPalette16::AdjustHSV(hue, hueAdjust, saturation, value), thiscall
+constexpr UINT MELEE_STRIKE = 0x441330;           // army::doAttack(target, direction) -> bool, thiscall: one strike
+constexpr UINT MELEE_STRIKE_SIZE = 0x6A0;
+constexpr UINT RANGE_ATTACK = 0x43F620;           // army::rangeAttack(target), thiscall: one shot
+constexpr UINT RANGE_ATTACK_SIZE = 0x7F9;
 
 // combatManager fields
 constexpr UINT CM_HERO = 0x53CC;          // hero *[2]
@@ -129,7 +138,7 @@ constexpr INT32 CASTER_ARTIFACT = 2; // cast by the hero's artifact: the hero's 
 constexpr INT32 MAGIC_LIGHTNING_BOLT = 1;
 constexpr INT32 MAGIC_CHAIN_LIGHTNING_BOLT = 37;
 constexpr INT32 SPELL_CHAIN_LIGHTNING = 19;
-constexpr INT32 MAGIC_FORTUNE = 18; // the good luck animation (army::checkLuck) and the Fortune spell
+constexpr INT32 MAGIC_FORTUNE = 18; // the good luck animation (army::checkLuck) and also the Fortune spell's
 
 // Hand of a battle hero when the table cannot be read (the original table holds 91..102 and 52..68).
 constexpr INT32 DEFAULT_CAST_X = 96;
@@ -279,7 +288,6 @@ struct RainbowSettings
     INT32 fadeFrames = 4;     // pictures it takes to fade out
     INT32 frameMs = 35;       // one picture (times the combat speed factor)
     BOOL playOriginal = FALSE; // also the game's small rainbow afterwards
-    BOOL fortuneSpell = FALSE; // also for the Fortune spell cast on one stack (same animation number)
 };
 
 // Clone colours: TPalette16::AdjustHSV(hue, hueAdjust, saturation, value) for every colour of the clone's palette.
@@ -503,7 +511,6 @@ void Settings::Load()
     ReadInt("spell_effects.luck_rainbow.fade_frames", w.fadeFrames, 0, 100);
     ReadInt("spell_effects.luck_rainbow.frame_ms", w.frameMs, 0, 1000);
     ReadBool("spell_effects.luck_rainbow.play_original", w.playOriginal);
-    ReadBool("spell_effects.luck_rainbow.fortune_spell", w.fortuneSpell);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -870,6 +877,10 @@ struct CastContext
 
 CastContext cast;
 bool busy = false; // one of the plugin's animations is playing
+// The stack whose melee strike or shot is running: its luck roll comes first in it (the game's own block or
+// Combat_MvBattleErm's, which plays the same animation 18 on the same stack).
+const H3CombatCreature *striking = nullptr;
+bool rainbowOn = false; // set by Install: the luck rainbow and the two attack hooks
 
 struct BusyGuard
 {
@@ -1903,7 +1914,8 @@ void __stdcall MissileHook(HiHook *hook, H3CombatManager *combat, INT32 startX, 
     THISCALL_8(void, hook->GetDefaultFunc(), combat, startX, startY, destX, destY, sprites, angles, fileNames);
 }
 
-bool lightningOn = false; // set by Install when doBolt is the known code
+bool lightningOn = false; // set by Install: Lightning Bolt from the hand is on and doBolt is the known code
+bool boltOn = false;      // set by Install: doBolt is the known code (also for SE_PlayRay)
 
 bool WantsLightning(H3CombatManager *combat, INT32 effect, const H3CombatCreature *target)
 {
@@ -1915,11 +1927,37 @@ bool WantsLightning(H3CombatManager *combat, INT32 effect, const H3CombatCreatur
     return (bolt || chain) && CanAnimate(combat);
 }
 
-// Good luck (army::checkLuck) plays the Fortune animation outside castSpell; the Fortune spell inside it.
+// Good luck: animation 18 on the very stack whose strike or shot is running, and no spell cast inside it.
+// The Fortune spell (one stack or many), !!BM:V18 and other plugins play the same number elsewhere: unchanged.
 bool WantsRainbow(H3CombatManager *combat, INT32 effect, const H3CombatCreature *target)
 {
-    return effect == MAGIC_FORTUNE && target && !busy && settings.rainbow.enabled &&
-           (!cast.active || settings.rainbow.fortuneSpell) && CanAnimate(combat);
+    return rainbowOn && effect == MAGIC_FORTUNE && target && target == striking && !cast.active && !busy &&
+           CanAnimate(combat);
+}
+
+// army::doAttack(target, direction): one melee strike (also a retaliation or a second strike).
+INT32 __stdcall MeleeStrikeHook(HiHook *hook, H3CombatCreature *attacker, H3CombatCreature *target, INT32 direction)
+{
+    const H3CombatCreature *const outerStack = striking;
+    const CastContext outerCast = cast; // a strike is no part of a spell, even if one started it
+    striking = attacker;
+    cast = CastContext();
+    const INT32 result = THISCALL_3(INT32, hook->GetDefaultFunc(), attacker, target, direction);
+    striking = outerStack;
+    cast = outerCast;
+    return result;
+}
+
+// army::rangeAttack(target): one shot.
+void __stdcall RangeAttackHook(HiHook *hook, H3CombatCreature *attacker, H3CombatCreature *target)
+{
+    const H3CombatCreature *const outerStack = striking;
+    const CastContext outerCast = cast;
+    striking = attacker;
+    cast = CastContext();
+    THISCALL_2(void, hook->GetDefaultFunc(), attacker, target);
+    striking = outerStack;
+    cast = outerCast;
 }
 
 // combatManager::spellEffect(effect, target, delay, doWince): one spell animation on one stack.
@@ -2000,6 +2038,168 @@ void LogSpells(LPCSTR name, BOOL enabled, const SpellList &spells, char *text, s
         if (used < size)
             used += std::snprintf(text + used, size - used, " %d", id);
 }
+
+// ------------------------------------------------------------------------------------------------
+// ERM functions: the plugin's pictures on demand. Pictures only: no damage, no spell, no sound, no message.
+//   !!FU(SE_PlayRainbow):P(stack)/?(done);
+//   !!FU(SE_PlayRay):P(kind)/(from)/(to)/?(done);
+// ------------------------------------------------------------------------------------------------
+constexpr INT32 RAY_COLD = 1;
+constexpr INT32 RAY_LIGHTNING = 2;
+constexpr INT32 RAY_DISRUPTING = 3;
+constexpr INT32 FROM_LEFT_HERO = -1;  // the attacker's hero: its hand, as for its spells
+constexpr INT32 FROM_RIGHT_HERO = -2; // the defender's hero
+
+void ErmError(LPCSTR function, LPCSTR format, INT32 a = 0, INT32 b = 0)
+{
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), format, a, b);
+    char text[224];
+    std::snprintf(text, sizeof(text), "%s: %s", function, detail);
+    Log("ERM", text);
+}
+
+// The battle, when it can show pictures now. A quick (hidden) battle shows nothing and says nothing.
+H3CombatManager *ErmCombat(LPCSTR function)
+{
+    H3CombatManager *const combat = H3CombatManager::Get();
+    if (!combat || !Field<const void *>(combat, CM_DLG) || Field<INT32>(combat, CM_FINISHED))
+    {
+        ErmError(function, "only in a battle");
+        return nullptr;
+    }
+    if (busy)
+    {
+        ErmError(function, "another picture of the plugin is playing");
+        return nullptr;
+    }
+    return CanAnimate(combat) ? combat : nullptr;
+}
+
+// A stack by its ERM number (side * 21 + slot, as !!BM#) with creatures in it.
+const H3CombatCreature *ErmStack(LPCSTR function, H3CombatManager *combat, INT32 number)
+{
+    if (number < 0 || number >= 2 * SIDE_STACKS)
+    {
+        ErmError(function, "no such stack %d (0..41)", number);
+        return nullptr;
+    }
+    const H3CombatCreature *const stack = reinterpret_cast<const H3CombatCreature *>(
+        reinterpret_cast<UINT_PTR>(combat) + CM_STACKS + number * ARMY_BYTES);
+    if (Field<INT32>(stack, ST_COUNT) <= 0)
+    {
+        ErmError(function, "stack %d has no creatures", number);
+        return nullptr;
+    }
+    return stack;
+}
+
+// x1 stack (0..41); out x2 1 = drawn
+void __stdcall PlayRainbowFunction(Era::TEvent *)
+{
+    constexpr LPCSTR FUNCTION = "SE_PlayRainbow";
+    const INT32 number = Era::x[1];
+    Era::x[2] = 0;
+    H3CombatManager *const combat = ErmCombat(FUNCTION);
+    if (!combat)
+        return;
+    const H3CombatCreature *const target = ErmStack(FUNCTION, combat, number);
+    if (!target)
+        return;
+    BusyGuard guard;
+    if (PlayRainbow(combat, target))
+        Era::x[2] = 1;
+    else
+        ErmError(FUNCTION, "the battlefield is not known, nothing drawn");
+}
+
+// x1 kind (1 Cold Ray, 2 Lightning, 3 Disrupting Ray), x2 from (stack 0..41, or -1 / -2 the attacker's / the
+// defender's hero), x3 to (stack 0..41); out x4 1 = drawn. The pictures and their json values are the spells' own;
+// each starts at the middle of the stack (as castSpell does for a creature) and ends at the middle of the target.
+void __stdcall PlayRayFunction(Era::TEvent *)
+{
+    constexpr LPCSTR FUNCTION = "SE_PlayRay";
+    const INT32 kind = Era::x[1];
+    const INT32 from = Era::x[2];
+    const INT32 to = Era::x[3];
+    Era::x[4] = 0;
+    if (kind < RAY_COLD || kind > RAY_DISRUPTING)
+    {
+        ErmError(FUNCTION, "no such kind %d (1 cold ray, 2 lightning, 3 disrupting ray)", kind);
+        return;
+    }
+    if (kind == RAY_LIGHTNING && !boltOn)
+    {
+        ErmError(FUNCTION, "lightning: doBolt is not the known code (see the Init lines)");
+        return;
+    }
+    H3CombatManager *const combat = ErmCombat(FUNCTION);
+    if (!combat)
+        return;
+
+    INT32 fromX = 0;
+    INT32 fromY = 0;
+    if (from == FROM_LEFT_HERO || from == FROM_RIGHT_HERO)
+    {
+        const INT32 side = from == FROM_LEFT_HERO ? 0 : 1;
+        if (!HeroHandPoint(combat, side, fromX, fromY))
+        {
+            ErmError(FUNCTION, "side %d has no hero", side);
+            return;
+        }
+        ApplyHandOffset(side, fromX, fromY);
+    }
+    else
+    {
+        const H3CombatCreature *const source = ErmStack(FUNCTION, combat, from);
+        if (!source)
+            return;
+        fromX = source->GetX();
+        fromY = source->GetY();
+    }
+    const H3CombatCreature *const target = ErmStack(FUNCTION, combat, to);
+    if (!target)
+        return;
+    const INT32 toX = target->GetX();
+    const INT32 toY = target->GetY();
+    if (fromX == toX && fromY == toY)
+    {
+        ErmError(FUNCTION, "from and to are the same place (stacks %d and %d)", from, to);
+        return;
+    }
+
+    char text[160];
+    std::snprintf(text, sizeof(text), "SE_PlayRay: kind %d from %d (%d,%d) to stack %d (%d,%d)", kind, from, fromX,
+                  fromY, to, toX, toY);
+    LogPlay(text);
+
+    BusyGuard guard;
+    bool played = false;
+    if (kind == RAY_COLD)
+    {
+        played = PlayRingRow(combat, settings.coldRay, "cold ray", 0x10000, fromX, fromY, toX, toY);
+        Redraw(combat, 1, 0, 0); // castSpell draws the next picture itself; here the rings have to go
+    }
+    else if (kind == RAY_LIGHTNING)
+    {
+        PlayLightning(combat, fromX, fromY, toX, toY);
+        played = true;
+    }
+    else
+    {
+        const DisruptingSettings &s = settings.disrupting;
+        played = (s.ray.def[0] && PlayRingRow(combat, s.ray, "disrupting ray", 0x100, fromX, fromY, toX, toY)) ||
+                 PlayDrawnRings(combat, fromX, fromY, toX, toY);
+        if (s.ray.def[0])
+            Redraw(combat, 1, 0, 0);
+        if (played && s.wobble && stackHookOn)
+            PlayWobble(combat, target);
+    }
+    if (played)
+        Era::x[4] = 1;
+    else
+        ErmError(FUNCTION, "kind %d: nothing drawn (see the lines above)", kind);
+}
 } // namespace
 
 void Install(PatcherInstance *patcher)
@@ -2021,6 +2221,7 @@ void Install(PatcherInstance *patcher)
     const INT32 effectCalls = CountCalls(CAST_SPELL, CAST_SPELL_SIZE, SPELL_EFFECT_ON_STACK);
     const INT32 massCalls = CountCalls(CAST_SPELL, CAST_SPELL_SIZE, SHOW_MASS_SPELL);
     const bool boltKnown = SpeedTableReadMatches(DO_BOLT_SPEED_READ);
+    boltOn = boltKnown;
     char text[256];
     std::snprintf(text, sizeof(text),
                   "castSpell 0x%X calls: shootAnimatedMissile %d, spellEffect %d, showMassSpell %d; doBolt %s",
@@ -2052,14 +2253,31 @@ void Install(PatcherInstance *patcher)
     if (clone)
         patcher->WriteHiHook(PALETTE_ADJUST_HSV, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(AdjustHsvHook));
 
-    // Good luck: spellEffect(18, attacker) from the attack code; the same function lightning uses.
-    const bool rainbow = settings.rainbow.enabled && effectCalls > 0;
-    std::snprintf(text, sizeof(text), "luck rainbow: %s", rainbow ? "on" : "off");
+    // Good luck: spellEffect(18, attacker) inside the strike or the shot; the same function lightning uses. Both
+    // attack functions are hooked to know whose attack it is; each must start as the game's does ("push ebp") or
+    // with another plugin's jump.
+    const bool attacksHookable = (ByteAt(MELEE_STRIKE) == 0x55 || ByteAt(MELEE_STRIKE) == 0xE9) &&
+                                 (ByteAt(RANGE_ATTACK) == 0x55 || ByteAt(RANGE_ATTACK) == 0xE9);
+    bool rainbow = settings.rainbow.enabled && effectCalls > 0 && attacksHookable;
+    if (rainbow)
+    {
+        rainbow = patcher->WriteHiHook(MELEE_STRIKE, SPLICE_, EXTENDED_, THISCALL_,
+                                       reinterpret_cast<void *>(MeleeStrikeHook)) != nullptr;
+        rainbow = rainbow && patcher->WriteHiHook(RANGE_ATTACK, SPLICE_, EXTENDED_, THISCALL_,
+                                                  reinterpret_cast<void *>(RangeAttackHook)) != nullptr;
+    }
+    rainbowOn = rainbow;
+    std::snprintf(text, sizeof(text),
+                  "luck rainbow: %s (only for luck in a strike or a shot: the Fortune spell keeps its animation; "
+                  "strike 0x%X calls spellEffect %d times, shot 0x%X %d times)",
+                  rainbow ? "on" : settings.rainbow.enabled ? "OFF, the attack code is not the known one" : "off",
+                  MELEE_STRIKE, CountCalls(MELEE_STRIKE, MELEE_STRIKE_SIZE, SPELL_EFFECT_ON_STACK), RANGE_ATTACK,
+                  CountCalls(RANGE_ATTACK, RANGE_ATTACK_SIZE, SPELL_EFFECT_ON_STACK));
     Log("Init", text);
 
     if (!coldRay && !disrupting && !lightning && !ripple && !rainbow)
         return;
-    // Also for the rainbow alone: inside castSpell the Fortune animation belongs to the Fortune spell.
+    // Also for the rainbow alone: a spell cast inside a strike is no luck.
     patcher->WriteHiHook(CAST_SPELL, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(CastSpellHook));
     if (coldRay || disrupting)
         patcher->WriteHiHook(SHOOT_ANIMATED_MISSILE, SPLICE_, EXTENDED_, THISCALL_,
@@ -2076,5 +2294,11 @@ void Install(PatcherInstance *patcher)
                              reinterpret_cast<void *>(SpellEffectHook));
     if (ripple)
         patcher->WriteHiHook(SHOW_MASS_SPELL, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(MassSpellHook));
+}
+
+void RegisterPlayFunctions()
+{
+    Era::RegisterHandler(PlayRainbowFunction, "SE_PlayRainbow");
+    Era::RegisterHandler(PlayRayFunction, "SE_PlayRay");
 }
 } // namespace spell_effects

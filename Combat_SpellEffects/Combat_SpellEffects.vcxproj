@@ -25,6 +25,7 @@
     <ClCompile Include="..\headers\Era\era.cpp" />
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="SpellEffects.cpp" />
+    <ClCompile Include="AnimTable.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />
