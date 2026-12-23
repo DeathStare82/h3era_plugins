@@ -1,8 +1,10 @@
 #include "BattleOptions.h"
 #include "OptText.h"
 
+#include <csetjmp>
 #include <cstdio>
 #include <cstring>
+#include <intrin.h>
 #include <initializer_list>
 #include <vector>
 #include <utility>
@@ -1048,14 +1050,236 @@ bool IsRestartKey(const H3CombatManager *combat, const H3Msg *msg)
            !msg->IsAltPressed() && !msg->IsCtrlPressed() && !msg->IsShiftPressed() && !IsNetworkDuel(combat);
 }
 
-// N: the same as N on the adventure map (advManager::processKeyPress, 0x4092CC): the game's own question and then the
-// screen of a new game (the map sets command 101 = PAGE_NEW_GAME). ERA leaves the battle and every window for it, as
-// the L key of ERA_SystemOptionsExtension does for loading a game. Ctrl+N does not ask, like Ctrl+L.
-// game::isMultiplayer (0x4CE950): the map's N does nothing in a network or hot seat game
+// ------------------------------------------------------------------------------------------ N: to the new game screen
+// N on the adventure map (advManager::processKeyPress, 0x4092CC) asks the game's own question, puts 101 (PAGE_NEW_GAME)
+// into the game menu target (0x697728) and closes the map: advManager::main (0x408710) answers its message with
+// 0x4000/1, the manager loop ends and the main loop opens the game menu on that page (0x4EEF51). In a battle the map
+// cannot do that: it waits in the middle of a move (or of the computer's turn) for startBattle (0x4AD160) to return.
+//
+// ERA 3.9.14 and later export FastQuitToGameMenu: an exception that ERA catches around every manager loop
+// (Triggers.pas, Splice_ExecuteManager). Older ERA (the one of the Multiverse) has neither the export nor anything that
+// catches such an exception, and an exception that nobody catches ends the game. So the plugin does it on its own:
+// - the battle loop ends without a winner, as for the restart (BattleLoop); the battle screen closes normally;
+// - at the point of startBattle where the battle screen is gone (0x4ADFE8), the plugin undoes what the rest of
+//   startBattle and WoG's battle wrapper always undo, and goes straight back (longjmp) to its own hook of
+//   advManager::main, which closes the map as N does. longjmp unwinds every frame between (the move or the computer's
+//   turn, WoG, the replay plugin): their own clean-up runs, their code does not. So nothing of the battle's end happens:
+//   no results, experience, deaths, loot or after-battle scripts, as when leaving from the map;
+// - it is refused (with a message) while a script of ERA runs between the map and the battle (a battle started by a
+//   script), because old ERA does not clean up its script state for such a jump.
 bool IsMultiplayer()
 {
     return IntAt(NETWORK_GAME) || IntAt(GAME_TYPE) == 3;
 }
+
+namespace quit
+{
+constexpr DWORD ADVENTURE_MAIN = 0x408710; // advManager::main: the manager loop gives it every message of the map
+constexpr DWORD START_BATTLE = 0x4AD160;   // advManager::startBattle (10 arguments): every battle of the map
+constexpr DWORD BATTLE_CLOSED = 0x4ADFE8;  // in it: the battle screen (call 0x4B09D0) has returned
+constexpr DWORD MENU_TARGET = 0x697728;
+constexpr int PAGE_NEW_GAME = 101;
+
+jmp_buf back;            // in Catch, around advManager::main
+bool catching = false;   // the outermost advManager::main runs inside Catch
+DWORD catcherStack = 0;  // Catch's frame
+int battles = 0;         // startBattle calls running inside it
+DWORD battleStack = 0;   // the frame of the innermost one
+bool armed = false;      // the battle closes for N: jump back at BATTLE_CLOSED
+
+using FastQuitFunc = int(__stdcall *)(int);
+FastQuitFunc EraFastQuit()
+{
+    static bool looked = false;
+    static FastQuitFunc function = nullptr;
+    if (!looked)
+    {
+        looked = true;
+        if (const HMODULE era = GetModuleHandleA("era.dll"))
+            function = reinterpret_cast<FastQuitFunc>(GetProcAddress(era, "FastQuitToGameMenu"));
+    }
+    return function;
+}
+
+// --- a script running between the map and the battle
+// ERA runs every trigger inside a try block of its own code (in 3.9.11: the function with "OnTrigger "): while a script
+// is running, an exception frame whose handler is ERA's code is registered. Its wrappers of the battle's way (startBattle
+// in WoG, 0x75ADD9, and the meeting of heroes, 0x4A2470) register none. Only live frames are on that chain.
+struct Range
+{
+    DWORD low, high;
+};
+
+const std::vector<Range> &ScriptCode() // the code sections of ERA (its script engine) and of the ERM hook plugin
+{
+    static std::vector<Range> ranges;
+    static bool done = false;
+    if (done)
+        return ranges;
+    done = true;
+    for (LPCSTR name : {"era.dll", "erm_hooker.era"})
+    {
+        BYTE *base = reinterpret_cast<BYTE *>(GetModuleHandleA(name));
+        if (!base)
+            continue;
+        const auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + reinterpret_cast<IMAGE_DOS_HEADER *>(base)->e_lfanew);
+        const IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section)
+            if (section->Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE))
+                ranges.push_back({reinterpret_cast<DWORD>(base) + section->VirtualAddress,
+                                  reinterpret_cast<DWORD>(base) + section->VirtualAddress + section->Misc.VirtualSize});
+    }
+    return ranges;
+}
+
+DWORD ScriptFrame(const DWORD low, const DWORD high) // the handler of such a frame between low and high, or 0
+{
+    const std::vector<Range> &code = ScriptCode();
+    DWORD at = __readfsdword(0);
+    for (int count = 0; at && at != 0xFFFFFFFF && at < high && count < 10000; ++count)
+    {
+        if (!healthBar::Readable(reinterpret_cast<const void *>(at), 8))
+            break;
+        const DWORD *record = reinterpret_cast<const DWORD *>(at);
+        if (at > low)
+            for (const Range &range : code)
+                if (record[1] >= range.low && record[1] < range.high)
+                    return record[1];
+        if (record[0] <= at) // the chain goes up the stack
+            break;
+        at = record[0];
+    }
+    return 0;
+}
+
+void LogRefusal(const DWORD handler)
+{
+    FILE *file = nullptr;
+    if (fopen_s(&file, "Runtime\\mv_battle_options.log", "a") || !file)
+        return;
+    HMODULE module = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(handler), &module) && module)
+        GetModuleFileNameA(module, path, MAX_PATH);
+    fprintf(file, "N in battle refused: a script is running (exception handler %08X = %s + %X)\n",
+            static_cast<unsigned>(handler), path, static_cast<unsigned>(handler - reinterpret_cast<DWORD>(module)));
+    fclose(file);
+}
+
+bool CanLeave(const bool log = false)
+{
+    if (!catching || battles <= 0 || !battleStack || battleStack >= catcherStack)
+        return false;
+    const DWORD handler = ScriptFrame(battleStack, catcherStack);
+    if (handler && log)
+        LogRefusal(handler);
+    return !handler;
+}
+
+bool Possible()
+{
+    return EraFastQuit() || CanLeave(true);
+}
+
+// --- the jump
+// What the rest of startBattle does in any case (0x4ADFE8..0x4AE006 and 0x4AE58D..0x4AE632), what WoG's battle wrapper
+// resets after it (0x75AEC2..0x75AEEA) and what ERA's own fast quit resets (NormalizeFastQuitState).
+void UndoBattleState(const DWORD frame)
+{
+    const DWORD mouse = DwordAt(0x6992B0);
+    if (mouse)
+    {
+        THISCALL_3(void, 0x50CEA0, mouse, 0, 1); // the adventure map's mouse pointer
+        THISCALL_2(void, 0x50D7B0, mouse, 1);
+    }
+    IntAt(0x699598) = 0;                     // how much of the map the battle has put away
+    IntAt(0x698A10) = IntAt(frame - 0x30);   // kept by startBattle before the battle
+    IntAt(0x69CCF4) = IntAt(frame - 0x3C);   // the player whose turn it is, kept by startBattle
+    if (ByteAt(frame + 0x28))                // a battle at a creature bank
+    {
+        ByteAt(0x6985F3) = 0;
+        ByteAt(0x697794) = 0;
+    }
+    IntAt(0x699590) = 0;                     // a battle is going on
+    THISCALL_1(void, 0x558190, 0x69D680);    // the game clock runs again
+
+    IntAt(0x2860244) = 0;
+    IntAt(0x2860248) = 0;
+    IntAt(0x79F138) = 1;
+    IntAt(0x2860234) = 0;
+    IntAt(0x2861E14) = 0;
+
+    if (BYTE *adventure = reinterpret_cast<BYTE *>(DwordAt(0x6992B8)))
+    {
+        Field<int>(adventure, 0x218) = -1; // the monster attack picture of the map
+        Field<int>(adventure, 0x21C) = -1;
+        Field<int>(adventure, 0x220) = 0;
+    }
+}
+
+int __stdcall BattleClosed(LoHook *, HookContext *context)
+{
+    if (!armed)
+        return EXEC_DEFAULT;
+    armed = false;
+    if (!catching) // cannot be: N was refused then
+        return EXEC_DEFAULT;
+    UndoBattleState(context->ebp);
+    longjmp(back, 1);
+    return NO_EXEC_DEFAULT; // not reached
+}
+
+int CloseMap(H3Msg *msg)
+{
+    ResetState();
+    IntAt(MENU_TARGET) = PAGE_NEW_GAME;
+    msg->command = static_cast<eMsgCommand>(0x4000);
+    msg->subtype = static_cast<eMsgSubtype>(1);
+    return 2;
+}
+
+// No C++ objects here: longjmp comes back into this frame.
+__declspec(noinline) int Catch(HiHook *h, void *adventure, H3Msg *msg)
+{
+    catching = true;
+    catcherStack = reinterpret_cast<DWORD>(&h);
+    battles = 0;
+    battleStack = 0;
+    armed = false;
+    int result;
+    if (setjmp(back) == 0)
+        result = THISCALL_2(int, h->GetDefaultFunc(), adventure, msg);
+    else
+        result = CloseMap(msg);
+    catching = false;
+    battles = 0;
+    battleStack = 0;
+    return result;
+}
+
+int __stdcall AdventureMain(HiHook *h, void *adventure, H3Msg *msg)
+{
+    if (catching && reinterpret_cast<DWORD>(&h) >= catcherStack) // Catch was left by an exception (ERA's fast quit)
+        catching = false;
+    if (catching || !adventure || !msg)
+        return THISCALL_2(int, h->GetDefaultFunc(), adventure, msg);
+    return Catch(h, adventure, msg);
+}
+
+int __stdcall StartBattle(HiHook *h, void *adventure, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8,
+                          int a9, int a10)
+{
+    const DWORD outer = battleStack;
+    ++battles;
+    battleStack = reinterpret_cast<DWORD>(&h);
+    const int result =
+        THISCALL_11(int, h->GetDefaultFunc(), adventure, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    --battles;
+    battleStack = outer;
+    return result;
+}
+} // namespace quit
 
 bool IsNewGameKey(const H3Msg *msg)
 {
@@ -1063,22 +1287,25 @@ bool IsNewGameKey(const H3Msg *msg)
            !msg->IsAltPressed() && !msg->IsShiftPressed() && !IsMultiplayer();
 }
 
+// Ctrl+N does not ask, as on the map.
 void NewGame(const H3Msg *msg)
 {
-    if (msg->IsCtrlPressed() || H3Messagebox::Choice(P_GeneralText->GetText(NEW_GAME_QUESTION)))
-        newGame = true; // done in BattleLoop, outside the battle's own message handling
+    if (!quit::Possible())
+        H3Messagebox::Show(optText::Get(optText::NEW_GAME_NOT_POSSIBLE));
+    else if (msg->IsCtrlPressed() || H3Messagebox::Choice(P_GeneralText->GetText(NEW_GAME_QUESTION)))
+        newGame = true; // done in BattleLoop, after this step of the battle
 }
 
-// ERA's way of going to a screen of the game menu: an exception that ERA catches around the game loop (Triggers.pas,
-// Splice_ExecuteManager). It is raised here from the battle loop step, above the battle's own code, which must not
-// see it. ERA refuses when it finds no window under the battle screen; then the same exception is raised directly.
+// Called after a step of the battle loop. ERA's fast quit does not come back if it works.
 void QuitToNewGame()
 {
-    constexpr DWORD ERA_EXCEPTION = 0x0EEFFFEE;
-    constexpr ULONG_PTR ERA_FAST_QUIT = 1377;
-    Era::FastQuitToGameMenu(Era::EGameMenuTarget::PAGE_NEW_GAME);
-    const ULONG_PTR args[2] = {ERA_FAST_QUIT, static_cast<ULONG_PTR>(Era::EGameMenuTarget::PAGE_NEW_GAME)};
-    RaiseException(ERA_EXCEPTION, 0, 2, args);
+    if (const quit::FastQuitFunc eraQuit = quit::EraFastQuit())
+        eraQuit(quit::PAGE_NEW_GAME);
+    if (quit::CanLeave())
+    {
+        quit::armed = true;
+        leaving = true;
+    }
 }
 
 int __stdcall PlayerMessage(HiHook *h, H3CombatManager *combat, H3Msg *msg)
@@ -1108,8 +1335,8 @@ int __stdcall PlayerMessage(HiHook *h, H3CombatManager *combat, H3Msg *msg)
 // Leaves the battle loop without deciding the battle: combatManager::checkWin (0x475C20) sends the same message after
 // doVictory (0x476DA0), and the game itself skips doVictory this way when a network player is lost. So there is no
 // experience, loot, raised skeletons, results window or music of a lost battle; the battle screen closes
-// (combatManager::close, 0x462E40, frees everything), the replay plugin skips what follows a battle (0x4ADFE8) and
-// opens the battle again.
+// (combatManager::close, 0x462E40, frees everything). Then the replay plugin skips what follows a battle (0x4ADFE8) and
+// opens the battle again, or, for N, the plugin jumps back to the map from there (quit::BattleClosed).
 int __stdcall BattleLoop(HiHook *h, H3CombatManager *combat, H3Msg *msg)
 {
     const int result = THISCALL_2(int, h->GetDefaultFunc(), combat, msg);
@@ -1131,11 +1358,13 @@ int __stdcall BattleLoop(HiHook *h, H3CombatManager *combat, H3Msg *msg)
 void __stdcall OnNewBattleOrGame(Era::TEvent *)
 {
     ResetState();
+    quit::armed = false;
 }
 
 void __stdcall OnBattleStart(Era::TEvent *)
 {
     ResetState();
+    quit::armed = false;
     UseFullUnitInfo();
 }
 
@@ -1147,6 +1376,9 @@ void battleOptions::Install(PatcherInstance *pi)
     pi->WriteHiHook(BATTLE_LOOP, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(BattleLoop));
     pi->WriteHiHook(PLAYER_MESSAGE, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(PlayerMessage));
     pi->WriteHiHook(MESSAGE_BOX, SPLICE_, EXTENDED_, FASTCALL_, reinterpret_cast<void *>(MessageBoxHook));
+    pi->WriteHiHook(quit::ADVENTURE_MAIN, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(quit::AdventureMain));
+    pi->WriteHiHook(quit::START_BATTLE, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(quit::StartBattle));
+    pi->WriteLoHook(quit::BATTLE_CLOSED, quit::BattleClosed);
 
     Era::RegisterHandler(OnBattleStart, "OnBeforeBattleUniversal");
     Era::RegisterHandler(OnNewBattleOrGame, "OnAfterBattleUniversal");
