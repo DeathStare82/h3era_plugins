@@ -15,6 +15,13 @@
       "creatures": {
         "75": { "start": "0", "end": "0" }
       }
+    },
+    "ray_color": {
+      "fix_spectrum": "1",
+      "all": "0",
+      "creatures": {
+        "38": "0"
+      }
     }
   }
 }

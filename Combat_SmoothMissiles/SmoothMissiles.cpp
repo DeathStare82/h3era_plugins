@@ -161,15 +161,23 @@ PatcherInstance *patcherInstance = nullptr;
 bool archersSmooth = false;    // the archers' draw call is hooked
 INT32 currentShooterType = -1; // creature type of the stack whose shot runs now (-1 = unknown)
 
-// Ray thickness settings (see "Ray thickness" below). 0 = the game's value.
+// Ray settings (see "Rays" below).
 constexpr INT32 MAX_RAY = 40;
-struct RayWidth
+constexpr INT32 ALL_CREATURES = -1; // settings for every ray creature
+struct RayLook
 {
-    INT32 start = 0;
-    INT32 end = 0;
+    INT32 start = 0;  // thickness at the shooter, 1..40; 0 = not set here
+    INT32 end = 0;    // thickness at the target, 1..40; 0 = not set here
+    INT32 colour = 0; // 0 = not set here, 1..PRESET_COUNT = a preset, COLOUR_RGB = r, g, b
+    UINT8 r = 0, g = 0, b = 0;
+
+    bool Empty() const
+    {
+        return start == 0 && end == 0 && colour == 0;
+    }
 };
-RayWidth rayDefault;                     // smooth_missiles.ray_thickness.start / end
-std::map<INT32, RayWidth> rayByCreature; // smooth_missiles.ray_thickness.creatures.<type>.start / end
+std::map<INT32, RayLook> rayFromJson; // filled on first use per type; ALL_CREATURES = the general keys
+std::map<INT32, RayLook> rayFromErm;  // !!FU(SmoothMissiles_Ray...); kept in saved games
 
 void Log(LPCSTR operation, LPCSTR text)
 {
@@ -202,12 +210,6 @@ void Settings::Load()
     value = EraJS::readInt("smooth_missiles.min_frame_ms", found);
     if (found)
         minFrameMs = Limit(value, 0, 100);
-    value = EraJS::readInt("smooth_missiles.ray_thickness.start", found);
-    if (found)
-        rayDefault.start = Limit(value, 0, MAX_RAY);
-    value = EraJS::readInt("smooth_missiles.ray_thickness.end", found);
-    if (found)
-        rayDefault.end = Limit(value, 0, MAX_RAY);
     value = EraJS::readInt("smooth_missiles.ray_hold_ms", found);
     if (found)
         rayHoldMs = Limit(value, 0, 5000);
@@ -717,19 +719,34 @@ void *const DRAW_HOOKS[KIND_COUNT] = {
 };
 
 // ------------------------------------------------------------------------------------------------
-// Ray thickness
+// Rays
 // ------------------------------------------------------------------------------------------------
 // army::animateMissile, branch for creatures with the ray flag (homm3-decomp src/army.cpp):
 //   g_combatManager->doBolt(1, startX, startY, targetX, targetY, 0, 0, 5, 4, color, 0, 0,
 //                           distance / 15 + 15, 1, 0, 10, 0);
 //   thickness 5 at the shooter, 4 at the target; color: Arch Mage BOLT_COLOR_2 (green), Beholder, Evil Eye, Psychic
-//   and Magic Elemental BOLT_COLOR_4 (white), any other ray creature 0 (a plain 16-bit colour: black).
-// combatManager::drawBolt paints each step of the bolt as a span `thickness` pixels wide (resetBoltAngle: first =
-// -(t >> 1), last = first + t - 1). Green and white take each pixel's colour from a five-row table indexed by its
-// distance from the nearer edge of the span (row 0 = rim, row 4 = middle), so a span wider than 10 pixels would read
-// past the table. For wider green or white rays the plugin points drawBolt's six table operands at tables of its own
-// and fills them for each ray with the five original rows stretched over that ray's half-width; for rays up to 10
-// pixels they hold the original rows, so those look exactly as before. The game's tables are never changed.
+//   and Magic Elemental BOLT_COLOR_4 (white), any other ray creature 0 (a plain 16-bit colour: black). Mods (the
+//   creature editors' "ray colour") pass other values here.
+//
+// combatManager::drawBolt paints each step of the bolt as a span `thickness` pixels wide, across the bolt
+// (resetBoltAngle: first = -(t >> 1), last = first + t - 1). The colour value decides each pixel:
+//   0x12E green, 0x130 white   five-row table by the distance from the nearer edge (row 0 rim, row 4 middle):
+//                              a span wider than 10 pixels reads past the table.
+//   0x131 chain lightning      blue-white steps by that distance, any width.
+//   0x12C, 0x12F spectrum      a fifteen-row rainbow by the position across the span (red .. yellow first, or
+//                              purple .. blue first). addBolt lays their spans out for screen-edge flashes: from a
+//                              source inside the screen always horizontally (m_shallow = 0), whatever the bolt's
+//                              direction. A ray going sideways then gets its span along its own path - a one-pixel
+//                              line - and a slanted one a thin red line with a yellow seam. That is the "red ray"
+//                              of the creature editors.
+//   anything else              a raw 16-bit pixel.
+//
+// The plugin hooks doBolt's call in the ray branch and may change the thickness and the colour value there. For the
+// gradient colours it points drawBolt's six white and green table operands at tables of its own and fills the white
+// one for the ray (dark rim, the colour, bright core), so they take the white table's path: spans across the bolt
+// whatever its direction, any width up to 40. Green and white keep the game's five rows (stretched over wider
+// rays); after every ray the plugin's tables hold the game's rows again, so every other bolt looks as before. The
+// game's own tables are never changed.
 //
 // doBolt 0x5A5C20 and drawBolt 0x5A5440 belong to spells.obj, which sits 0x310 lower in homm3-decomp than in ERA
 // (see Combat_UnrestrictedQuicksandLandMine). doBolt's speed-table relocation 0x5A5D0F turns into 0x5A601F, the
@@ -741,10 +758,57 @@ constexpr UINT DO_BOLT_SPEED_READ = 0x5A601C; // fmul dword ptr [reg*4 + s_comba
 constexpr UINT DRAW_BOLT = 0x5A5750;          // combatManager::drawBolt
 constexpr UINT WHITE_TABLE_SITES[3] = {0x5A5920, 0x5A58EF, 0x5A58DA}; // operands: table + 0, + 1, + 2
 constexpr UINT GREEN_TABLE_SITES[3] = {0x5A5978, 0x5A5947, 0x5A5934};
-constexpr INT32 BOLT_COLOR_GREEN = 0x12E;
-constexpr INT32 BOLT_COLOR_WHITE = 0x130;
-constexpr INT32 TABLE_RAY = 10;  // widest span the game's five-row tables cover
-constexpr INT32 WIDE_ROWS = 32;  // rows of the plugin's tables (a 40-pixel span needs 20)
+constexpr INT32 BOLT_SPECTRUM = 0x12C;
+constexpr INT32 BOLT_GREEN = 0x12E;
+constexpr INT32 BOLT_SPECTRUM_REVERSED = 0x12F;
+constexpr INT32 BOLT_WHITE = 0x130;
+constexpr INT32 BOLT_LIGHTNING = 0x131;
+constexpr INT32 TABLE_RAY = 10;    // widest span the game's five-row tables cover
+constexpr INT32 SPECTRUM_RAY = 15; // widest span the spectrum covers
+constexpr INT32 WIDE_ROWS = 32;    // rows of the plugin's tables (a 40-pixel span needs 20)
+
+// Colours. The numbers are the ones !!FU(SmoothMissiles_RayColor) takes.
+enum Preset : INT32
+{
+    PRESET_RED = 1,
+    PRESET_ORANGE,
+    PRESET_YELLOW,
+    PRESET_GREEN, // the game's (Arch Mage)
+    PRESET_LIME,
+    PRESET_CYAN,
+    PRESET_BLUE,
+    PRESET_PURPLE,
+    PRESET_PINK,
+    PRESET_WHITE, // the game's (Beholder)
+    PRESET_BLACK,
+    PRESET_LIGHTNING, // the game's chain lightning colours
+    PRESET_COUNT = PRESET_LIGHTNING
+};
+constexpr INT32 COLOUR_RGB = 100;
+
+struct PresetInfo
+{
+    LPCSTR name;
+    INT32 bolt; // the game's colour value, or 0 for a gradient of r, g, b
+    UINT8 r, g, b;
+    float core; // how far the middle of a gradient goes towards white
+};
+const PresetInfo PRESETS[PRESET_COUNT + 1] = {
+    {"none", 0, 0, 0, 0, 0.0f},
+    {"red", 0, 230, 25, 20, 0.55f},
+    {"orange", 0, 255, 120, 0, 0.55f},
+    {"yellow", 0, 255, 215, 0, 0.55f},
+    {"green", BOLT_GREEN, 0, 0, 0, 0.0f},
+    {"lime", 0, 120, 230, 30, 0.55f},
+    {"cyan", 0, 0, 205, 255, 0.55f},
+    {"blue", 0, 35, 80, 255, 0.55f},
+    {"purple", 0, 160, 50, 230, 0.55f},
+    {"pink", 0, 255, 80, 190, 0.55f},
+    {"white", BOLT_WHITE, 0, 0, 0, 0.0f},
+    {"black", 0, 0, 0, 0, 0.12f},
+    {"lightning", BOLT_LIGHTNING, 0, 0, 0, 0.0f},
+};
+constexpr float RGB_CORE = 0.55f;
 
 enum WideTables
 {
@@ -757,8 +821,8 @@ UINT8 gameWhite[5][3];
 UINT8 gameGreen[5][3];
 UINT8 wideWhite[WIDE_ROWS][3];
 UINT8 wideGreen[WIDE_ROWS][3];
-INT32 wideHalf = -1; // half-width the plugin's tables are filled for
-INT32 loggedRays = 0;
+bool fixSpectrum = true;        // smooth_missiles.ray_color.fix_spectrum
+std::vector<INT32> loggedTypes; // creature types whose first ray went to the log
 
 // The hold of a finished ray. doBolt draws the ray in segments and shows each; when the ray has reached the target
 // it calls drawFrame(true, false, false, 0, true, false) at once (its handleResets tail), which redraws the
@@ -771,26 +835,118 @@ constexpr UINT DO_BOLT_SIZE = 0x5C2;   // homm3-decomp: VA(0x005a5c20, 0x5C2)
 bool rayHoldPending = false;           // a creature's ray is being drawn and has not been held yet
 Box rayBox;                            // the ray's area, battle window coordinates
 
-const RayWidth &CreatureRay(INT32 type)
+// "red", "4", "#FF8000" -> the colour of a look. False when the text is none of these.
+bool ParseColour(const char *text, RayLook &look)
 {
-    const auto known = rayByCreature.find(type);
-    if (known != rayByCreature.end())
-        return known->second;
-    RayWidth width;
-    if (type >= 0)
+    if (!text)
+        return false;
+    while (*text == ' ')
+        ++text;
+    if (*text == '#')
     {
-        char key[96];
-        bool found = false;
+        char *end = nullptr;
+        const unsigned long rgb = std::strtoul(text + 1, &end, 16);
+        if (end != text + 7)
+            return false;
+        look.colour = COLOUR_RGB;
+        look.r = UINT8(rgb >> 16);
+        look.g = UINT8(rgb >> 8);
+        look.b = UINT8(rgb);
+        return true;
+    }
+    if (*text >= '0' && *text <= '9')
+    {
+        const long number = std::strtol(text, nullptr, 10);
+        if (number < 0 || number > PRESET_COUNT)
+            return false;
+        look.colour = INT32(number);
+        return true;
+    }
+    for (INT32 preset = 1; preset <= PRESET_COUNT; ++preset)
+    {
+        if (_stricmp(text, PRESETS[preset].name) == 0)
+        {
+            look.colour = preset;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The json settings of a creature type (ALL_CREATURES: the general ones), read on first use.
+const RayLook &JsonRay(INT32 type)
+{
+    const auto known = rayFromJson.find(type);
+    if (known != rayFromJson.end())
+        return known->second;
+    RayLook look;
+    char key[112];
+    bool found = false;
+    if (type == ALL_CREATURES)
+    {
+        INT32 value = EraJS::readInt("smooth_missiles.ray_thickness.start", found);
+        if (found)
+            look.start = Limit(value, 0, MAX_RAY);
+        value = EraJS::readInt("smooth_missiles.ray_thickness.end", found);
+        if (found)
+            look.end = Limit(value, 0, MAX_RAY);
+        value = EraJS::readInt("smooth_missiles.ray_color.fix_spectrum", found);
+        if (found)
+            fixSpectrum = value != 0;
+        std::snprintf(key, sizeof(key), "smooth_missiles.ray_color.all");
+    }
+    else
+    {
         std::snprintf(key, sizeof(key), "smooth_missiles.ray_thickness.creatures.%d.start", type);
         INT32 value = EraJS::readInt(key, found);
         if (found)
-            width.start = Limit(value, 0, MAX_RAY);
+            look.start = Limit(value, 0, MAX_RAY);
         std::snprintf(key, sizeof(key), "smooth_missiles.ray_thickness.creatures.%d.end", type);
         value = EraJS::readInt(key, found);
         if (found)
-            width.end = Limit(value, 0, MAX_RAY);
+            look.end = Limit(value, 0, MAX_RAY);
+        std::snprintf(key, sizeof(key), "smooth_missiles.ray_color.creatures.%d", type);
     }
-    return rayByCreature.emplace(type, width).first->second;
+    const char *colour = EraJS::read(key, found);
+    if (found && !ParseColour(colour, look))
+    {
+        char text[160];
+        std::snprintf(text, sizeof(text), "%s = \"%s\" is not a colour (a name, 0..%d or #RRGGBB)", key, colour,
+                      PRESET_COUNT);
+        Log("Ray", text);
+    }
+    return rayFromJson.emplace(type, look).first->second;
+}
+
+const RayLook *ErmRay(INT32 type)
+{
+    const auto known = rayFromErm.find(type);
+    return known == rayFromErm.end() ? nullptr : &known->second;
+}
+
+// What a ray of this creature type looks like: ERM for the type, ERM for all, json for the type, json for all.
+RayLook ResolveRay(INT32 type)
+{
+    const RayLook *sources[4] = {ErmRay(type), ErmRay(ALL_CREATURES), type >= 0 ? &JsonRay(type) : nullptr,
+                                 &JsonRay(ALL_CREATURES)};
+    RayLook look;
+    for (const RayLook *source : sources)
+    {
+        if (!source)
+            continue;
+        if (!look.start)
+            look.start = source->start;
+        if (!look.end)
+            look.end = source->end;
+        if (!look.colour && source->colour)
+        {
+            look.colour = source->colour;
+            look.r = source->r;
+            look.g = source->g;
+            look.b = source->b;
+        }
+    }
+    return look;
 }
 
 // The largest distance from the nearer edge drawBolt computes for a span of this thickness.
@@ -801,18 +957,34 @@ INT32 SpanHalf(INT32 thickness)
     return (std::max)(-first - 1, last);
 }
 
-// Row r of the plugin's tables: the game's row r while the ray fits the game's table, else the five rows stretched
-// over the ray's half-width (rim stays the rim, middle stays the middle).
-void FillWideTables(INT32 half)
+// The game's green and white rows, stretched over a ray's half-width (rim stays the rim, middle stays the middle);
+// half 4 or less keeps them as they are.
+void FillGameRows(INT32 half)
 {
-    if (half == wideHalf)
-        return;
-    wideHalf = half;
     for (INT32 row = 0; row < WIDE_ROWS; ++row)
     {
         const INT32 source = half <= 4 ? (std::min)(row, 4) : (std::min)(4, Round(row * 4.0 / half));
         std::memcpy(wideWhite[row], gameWhite[source], 3);
         std::memcpy(wideGreen[row], gameGreen[source], 3);
+    }
+}
+
+UINT8 Mix(UINT8 from, UINT8 to, double part)
+{
+    return UINT8(Limit(Round(from + (double(to) - from) * part), 0, 255));
+}
+
+// A gradient in the plugin's white table: dark rim, the colour half way in, the core towards white.
+void FillGradient(INT32 half, UINT8 r, UINT8 g, UINT8 b, float core)
+{
+    const UINT8 rim[3] = {Mix(r, 0, 0.3), Mix(g, 0, 0.3), Mix(b, 0, 0.3)};
+    const UINT8 base[3] = {r, g, b};
+    const UINT8 middle[3] = {Mix(r, 255, core), Mix(g, 255, core), Mix(b, 255, core)};
+    for (INT32 row = 0; row < WIDE_ROWS; ++row)
+    {
+        const double part = half > 0 ? (std::min)(1.0, double(row) / half) : 0.5;
+        for (INT32 c = 0; c < 3; ++c)
+            wideWhite[row][c] = part < 0.5 ? Mix(rim[c], base[c], part * 2.0) : Mix(base[c], middle[c], part * 2.0 - 1.0);
     }
 }
 
@@ -836,28 +1008,61 @@ bool WideTablesReady()
     const UINT8 entry = ByteAt(DRAW_BOLT);
     if (entry == 0xE9 || entry == 0xE8)
     {
-        LogOnce(64, "drawBolt is taken over by another mod: green and white rays stay at most 10 pixels wide");
+        LogOnce(64, "drawBolt is taken over by another mod: green and white rays stay at most 10 pixels wide, "
+                    "other colours are drawn as one flat colour");
         return false;
     }
     UINT white = 0;
     UINT green = 0;
     if (!TableOperands(WHITE_TABLE_SITES, white) || !TableOperands(GREEN_TABLE_SITES, green) || white != green + 0x10)
     {
-        LogOnce(64, "drawBolt colour tables not where expected: green and white rays stay at most 10 pixels wide");
+        LogOnce(64, "drawBolt colour tables not where expected: green and white rays stay at most 10 pixels wide, "
+                    "other colours are drawn as one flat colour");
         return false;
     }
     std::memcpy(gameWhite, reinterpret_cast<const void *>(white), sizeof(gameWhite));
     std::memcpy(gameGreen, reinterpret_cast<const void *>(green), sizeof(gameGreen));
-    wideHalf = -1;
-    FillWideTables(0);
+    FillGameRows(0);
     for (UINT i = 0; i < 3; ++i)
     {
         patcherInstance->WriteDword(WHITE_TABLE_SITES[i], INT32(AddressOf(wideWhite) + i));
         patcherInstance->WriteDword(GREEN_TABLE_SITES[i], INT32(AddressOf(wideGreen) + i));
     }
     wideTables = WIDE_READY;
-    Log("Ray", "drawBolt now reads the plugin's colour tables: green and white rays can be up to 40 pixels wide");
+    Log("Ray", "drawBolt now reads the plugin's colour tables");
     return true;
+}
+
+// A 16-bit pixel (5-6-5) of r, g, b for drawBolt's raw path; kept off the six special values.
+INT32 RawColour(UINT8 r, UINT8 g, UINT8 b)
+{
+    INT32 pixel = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+    if (pixel >= BOLT_SPECTRUM && pixel <= BOLT_LIGHTNING)
+        pixel = BOLT_LIGHTNING + 1;
+    return pixel;
+}
+
+LPCSTR ColourName(INT32 colour)
+{
+    switch (colour)
+    {
+    case 0:
+        return "black (raw 0)";
+    case BOLT_SPECTRUM:
+        return "rainbow 0x12C";
+    case 0x12D:
+        return "0x12D (raw dark blue)";
+    case BOLT_GREEN:
+        return "green";
+    case BOLT_SPECTRUM_REVERSED:
+        return "rainbow 0x12F";
+    case BOLT_WHITE:
+        return "white";
+    case BOLT_LIGHTNING:
+        return "lightning";
+    default:
+        return "raw";
+    }
 }
 
 // army::animateMissile -> combatManager::doBolt for a ray shot.
@@ -866,25 +1071,71 @@ void __stdcall RayBoltHook(HiHook *hook, void *combat, INT32 handleResets, INT32
                            INT32 endThickness, INT32 color, INT32 distortMin, INT32 distortMax, INT32 segmentLength,
                            INT32 drawsPerSegment, INT32 distortAlways, INT32 delay, INT32 flashLighten)
 {
-    const RayWidth &creature = CreatureRay(currentShooterType);
-    INT32 start = creature.start ? creature.start : rayDefault.start ? rayDefault.start : startThickness;
-    INT32 end = creature.end ? creature.end : rayDefault.end ? rayDefault.end : endThickness;
-    const bool tabled = color == BOLT_COLOR_GREEN || color == BOLT_COLOR_WHITE;
+    const INT32 type = currentShooterType;
+    RayLook look = ResolveRay(type);
+    INT32 start = look.start ? look.start : startThickness;
+    INT32 end = look.end ? look.end : endThickness;
+
+    // The colour asked for; the game's (or the creature editor's) when nothing is set.
+    INT32 preset = look.colour;
+    bool fixed = false;
+    if (!preset && fixSpectrum && (color == BOLT_SPECTRUM || color == BOLT_SPECTRUM_REVERSED))
+    {
+        preset = color == BOLT_SPECTRUM ? PRESET_RED : PRESET_PURPLE;
+        fixed = true;
+    }
+    INT32 bolt = color;
+    bool gradient = false;
+    if (preset == COLOUR_RGB)
+        gradient = true;
+    else if (preset >= 1 && preset <= PRESET_COUNT)
+    {
+        const PresetInfo &info = PRESETS[preset];
+        if (info.bolt)
+            bolt = info.bolt;
+        else
+        {
+            gradient = true;
+            look.r = info.r;
+            look.g = info.g;
+            look.b = info.b;
+        }
+    }
+    const float core = preset == COLOUR_RGB ? RGB_CORE : PRESETS[preset >= 1 && preset <= PRESET_COUNT ? preset : 0].core;
+
+    const bool tables = (gradient || bolt == BOLT_GREEN || bolt == BOLT_WHITE) &&
+                        (gradient || start > TABLE_RAY || end > TABLE_RAY) && WideTablesReady();
     INT32 widest = MAX_RAY;
-    if (tabled && (start > TABLE_RAY || end > TABLE_RAY) && !WideTablesReady())
+    if (gradient && tables)
+        bolt = BOLT_WHITE;
+    else if (gradient)
+        bolt = RawColour(look.r, look.g, look.b);
+    else if ((bolt == BOLT_GREEN || bolt == BOLT_WHITE) && !tables)
         widest = TABLE_RAY;
+    else if (bolt == BOLT_SPECTRUM || bolt == BOLT_SPECTRUM_REVERSED)
+        widest = SPECTRUM_RAY;
     start = Limit(start, 1, widest);
     end = Limit(end, 1, widest);
-    if (tabled && wideTables == WIDE_READY)
-        FillWideTables(SpanHalf((std::max)(start, end)));
-    if (loggedRays < 3 && (start != startThickness || end != endThickness))
+    if (tables)
     {
-        ++loggedRays;
-        char text[128];
-        std::snprintf(text, sizeof(text), "creature %d: thickness %d -> %d (game %d -> %d), colour 0x%X",
-                      currentShooterType, start, end, startThickness, endThickness, UINT(color));
+        const INT32 half = SpanHalf((std::max)(start, end));
+        FillGameRows(half);
+        if (gradient)
+            FillGradient(half, look.r, look.g, look.b, core);
+    }
+
+    if (std::find(loggedTypes.begin(), loggedTypes.end(), type) == loggedTypes.end() && loggedTypes.size() < 32)
+    {
+        loggedTypes.push_back(type);
+        char text[224];
+        std::snprintf(text, sizeof(text),
+                      "creature %d: colour %s 0x%X%s -> %s 0x%X (preset %d%s), thickness %d -> %d (game %d -> %d)",
+                      type, ColourName(color), UINT(color), fixed ? " (rainbow fixed)" : "",
+                      gradient && tables ? "gradient" : gradient ? "flat" : ColourName(bolt), UINT(bolt), preset,
+                      preset == COLOUR_RGB ? " rgb" : "", start, end, startThickness, endThickness);
         Log("Ray", text);
     }
+
     // The area of the whole ray, as doBolt clamps its ends (addBolt) and widens its updates (half the thickness).
     const INT32 half = ((std::max)(start, end) >> 1) + 1;
     rayBox.l = (std::min)(Limit(sourceX, 0, 799), Limit(destX, 0, 799)) - half;
@@ -893,12 +1144,12 @@ void __stdcall RayBoltHook(HiHook *hook, void *combat, INT32 handleResets, INT32
     rayBox.b = (std::max)(Limit(sourceY, 0, 555), Limit(destY, 0, 555)) + half;
     rayHoldPending = handleResets != 0 && settings.rayHoldMs > 0;
     THISCALL_18(void, hook->GetDefaultFunc(), combat, handleResets, sourceX, sourceY, destX, destY, splitFrequency,
-                maxSplitLength, start, end, color, distortMin, distortMax, segmentLength, drawsPerSegment,
+                maxSplitLength, start, end, bolt, distortMin, distortMax, segmentLength, drawsPerSegment,
                 distortAlways, delay, flashLighten);
     rayHoldPending = false;
-    // Any other green or white bolt keeps the game's look.
-    if (tabled && wideTables == WIDE_READY)
-        FillWideTables(0);
+    // Every other green or white bolt keeps the game's look.
+    if (tables)
+        FillGameRows(0);
 }
 
 // Shows the whole ray (battle window coordinates) on the monitor.
@@ -949,6 +1200,169 @@ void __stdcall DrawFrameHook(HiHook *hook, void *combat, INT32 update, INT32 lim
     THISCALL_7(void, hook->GetDefaultFunc(), combat, update, limitCreature, limitDraw, delay, background, wait);
 }
 
+// ------------------------------------------------------------------------------------------------
+// ERM: !!FU(SmoothMissiles_RayThickness), !!FU(SmoothMissiles_RayColor), !!FU(SmoothMissiles_RayColorRGB)
+// ------------------------------------------------------------------------------------------------
+// Settings made by ERM win over the json ones, are kept in saved games (like ERM variables) and start empty in a
+// new game. Creature -1 = every ray creature (a creature's own setting still wins).
+constexpr LPCSTR SAVE_SECTION = "SmoothMissiles.Rays";
+constexpr INT32 SAVE_MAGIC = 0x53594152; // "RAYS"
+constexpr INT32 SAVE_VERSION = 1;
+constexpr INT32 MAX_ERM_CREATURE = 9999;
+
+struct SavedRay
+{
+    INT32 type, start, end, colour;
+    UINT8 r, g, b, unused;
+};
+
+void ErmError(LPCSTR function, LPCSTR what)
+{
+    char text[256];
+    std::snprintf(text, sizeof(text), "%s: %s", function, what);
+    if (Era::ShowErmError)
+        Era::ShowErmError(text);
+    Log("ERM", text);
+}
+
+// The ERM settings of a type, or nullptr (after an error) when the type is not a creature number or -1.
+RayLook *ErmLook(LPCSTR function, INT32 type)
+{
+    if (type < ALL_CREATURES || type > MAX_ERM_CREATURE)
+    {
+        ErmError(function, "creature must be a creature number, or -1 for all ray creatures");
+        return nullptr;
+    }
+    return &rayFromErm[type];
+}
+
+void ForgetIfEmpty(INT32 type)
+{
+    const auto known = rayFromErm.find(type);
+    if (known != rayFromErm.end() && known->second.Empty())
+        rayFromErm.erase(known);
+}
+
+// !!FU(SmoothMissiles_RayThickness):P(creature)/(start)/(end);   1..40 pixels, 0 = back to json / game
+void __stdcall OnRayThickness(Era::TEvent *)
+{
+    constexpr LPCSTR NAME = "SmoothMissiles_RayThickness";
+    const INT32 type = Era::x[1];
+    const INT32 start = Era::x[2];
+    const INT32 end = Era::x[3];
+    if (start < 0 || start > MAX_RAY || end < 0 || end > MAX_RAY)
+    {
+        ErmError(NAME, "thickness must be 1..40 (0 = back to the json / game value)");
+        return;
+    }
+    RayLook *look = ErmLook(NAME, type);
+    if (!look)
+        return;
+    look->start = start;
+    look->end = end;
+    ForgetIfEmpty(type);
+}
+
+// !!FU(SmoothMissiles_RayColor):P(creature)/(preset);   1..12, 0 = back to json / game
+void __stdcall OnRayColor(Era::TEvent *)
+{
+    constexpr LPCSTR NAME = "SmoothMissiles_RayColor";
+    const INT32 type = Era::x[1];
+    const INT32 preset = Era::x[2];
+    if (preset < 0 || preset > PRESET_COUNT)
+    {
+        ErmError(NAME, "colour must be 1..12 (0 = back to the json / game colour)");
+        return;
+    }
+    RayLook *look = ErmLook(NAME, type);
+    if (!look)
+        return;
+    look->colour = preset;
+    look->r = look->g = look->b = 0;
+    ForgetIfEmpty(type);
+}
+
+// !!FU(SmoothMissiles_RayColorRGB):P(creature)/(red)/(green)/(blue);   0..255 each
+void __stdcall OnRayColorRGB(Era::TEvent *)
+{
+    constexpr LPCSTR NAME = "SmoothMissiles_RayColorRGB";
+    const INT32 type = Era::x[1];
+    const INT32 r = Era::x[2];
+    const INT32 g = Era::x[3];
+    const INT32 b = Era::x[4];
+    if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255)
+    {
+        ErmError(NAME, "red, green and blue must be 0..255");
+        return;
+    }
+    RayLook *look = ErmLook(NAME, type);
+    if (!look)
+        return;
+    look->colour = COLOUR_RGB;
+    look->r = UINT8(r);
+    look->g = UINT8(g);
+    look->b = UINT8(b);
+}
+
+void __stdcall OnNewGame(Era::TEvent *)
+{
+    rayFromErm.clear();
+}
+
+void __stdcall OnSavegameWrite(Era::TEvent *)
+{
+    const INT32 header[3] = {SAVE_MAGIC, SAVE_VERSION, INT32(rayFromErm.size())};
+    Era::WriteSavegameSection(sizeof(header), const_cast<INT32 *>(header), SAVE_SECTION);
+    for (const auto &entry : rayFromErm)
+    {
+        SavedRay record = {entry.first, entry.second.start, entry.second.end, entry.second.colour,
+                           entry.second.r, entry.second.g, entry.second.b, 0};
+        Era::WriteSavegameSection(sizeof(record), &record, SAVE_SECTION);
+    }
+}
+
+void __stdcall OnSavegameRead(Era::TEvent *)
+{
+    rayFromErm.clear();
+    INT32 header[3] = {};
+    if (Era::ReadSavegameSection(sizeof(header), header, SAVE_SECTION) != sizeof(header))
+        return; // a game saved without this plugin, or with nothing set by ERM
+    if (header[0] != SAVE_MAGIC || header[1] != SAVE_VERSION || header[2] < 0 || header[2] > MAX_ERM_CREATURE + 2)
+    {
+        Log("Save", "unknown ray settings in the saved game, ignored");
+        return;
+    }
+    for (INT32 i = 0; i < header[2]; ++i)
+    {
+        SavedRay record = {};
+        if (Era::ReadSavegameSection(sizeof(record), &record, SAVE_SECTION) != sizeof(record))
+            break;
+        if (record.type < ALL_CREATURES || record.type > MAX_ERM_CREATURE)
+            continue;
+        RayLook look;
+        look.start = Limit(record.start, 0, MAX_RAY);
+        look.end = Limit(record.end, 0, MAX_RAY);
+        look.colour = (record.colour >= 0 && record.colour <= PRESET_COUNT) || record.colour == COLOUR_RGB
+                          ? record.colour
+                          : 0;
+        look.r = record.r;
+        look.g = record.g;
+        look.b = record.b;
+        if (!look.Empty())
+            rayFromErm[record.type] = look;
+    }
+}
+
+void RegisterErm()
+{
+    Era::RegisterHandler(OnRayThickness, "SmoothMissiles_RayThickness");
+    Era::RegisterHandler(OnRayColor, "SmoothMissiles_RayColor");
+    Era::RegisterHandler(OnRayColorRGB, "SmoothMissiles_RayColorRGB");
+    Era::RegisterHandler(OnNewGame, "OnBeforeErmInstructions");
+    Era::RegisterHandler(OnSavegameWrite, "OnSavegameWrite");
+    Era::RegisterHandler(OnSavegameRead, "OnSavegameRead");
+}
+
 // Hooks the doBolt call of the ray branch; returns a line for the log.
 bool InstallRays(PatcherInstance *patcher, char *text, size_t size)
 {
@@ -966,8 +1380,10 @@ bool InstallRays(PatcherInstance *patcher, char *text, size_t size)
     patcher->WriteHiHook(call, CALL_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(RayBoltHook));
     if (settings.rayHoldMs > 0)
         patcher->WriteHiHook(DRAW_FRAME, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(DrawFrameHook));
-    std::snprintf(text, size, "rays: doBolt call 0x%X, thickness %d -> %d (0 = game 5 -> 4), hold %d ms", call,
-                  rayDefault.start, rayDefault.end, settings.rayHoldMs);
+    const RayLook &all = JsonRay(ALL_CREATURES);
+    std::snprintf(text, size,
+                  "rays: doBolt call 0x%X, thickness %d -> %d (0 = game 5 -> 4), colour %d, fix_spectrum %d, hold %d ms",
+                  call, all.start, all.end, all.colour, fixSpectrum ? 1 : 0, settings.rayHoldMs);
     return true;
 }
 
@@ -1020,6 +1436,8 @@ void Install(PatcherInstance *patcher)
         return;
     installed = true;
     patcherInstance = patcher;
+    // The ERM functions exist even when the plugin is switched off, so scripts calling them keep working.
+    RegisterErm();
 
     settings.Load();
     if (!settings.enabled)
