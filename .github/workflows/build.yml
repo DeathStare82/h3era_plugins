@@ -272,3 +272,30 @@ jobs:
           name: mv_battle_options
           path: package/mv_battle_options/
           if-no-files-found: error
+
+      # 마법 확장 플러그인(ERA_MvSpellsExtender): 맨 끝에 두고, 앞 단계가 실패해도 이 세 단계는 실행됨
+      - name: Build MvSpellsExtender (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild ERA_MvSpellsExtender\ERA_MvSpellsExtender.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\mv_spells_extender\ /v:minimal
+
+      - name: Package MvSpellsExtender (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\mv_spells_extender\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_spells_extender\Lang"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_spells_extender\Data"
+          for %%f in ("%GITHUB_WORKSPACE%\out\mv_spells_extender\*.era" "%GITHUB_WORKSPACE%\out\mv_spells_extender\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_spells_extender\eraplugins\"
+          copy /y "ERA_MvSpellsExtender\Lang\mv_spells.json" "%GITHUB_WORKSPACE%\package\mv_spells_extender\Lang\"
+          copy /y "ERA_MvSpellsExtender\Data\*.def" "%GITHUB_WORKSPACE%\package\mv_spells_extender\Data\"
+          copy /y "ERA_MvSpellsExtender\README_KO.md" "%GITHUB_WORKSPACE%\package\mv_spells_extender\"
+          copy /y "ERA_MvSpellsExtender\mv_spells_examples.erm" "%GITHUB_WORKSPACE%\package\mv_spells_extender\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\mv_spells_extender"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mv_spells_extender
+          path: package/mv_spells_extender/
+          if-no-files-found: error
