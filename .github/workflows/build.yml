@@ -299,3 +299,28 @@ jobs:
           name: mv_spells_extender
           path: package/mv_spells_extender/
           if-no-files-found: error
+
+      # 비전투 ERM 함수 플러그인(Gameplay_MvWorldErm, MVW_): 아티팩트 상인·암시장. 앞 단계가 실패해도 이 세 단계는 실행됨
+      - name: Build MvWorldErm (x86 Release)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild Gameplay_MvWorldErm\Gameplay_MvWorldErm.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\mv_world_erm\ /v:minimal
+
+      - name: Package MvWorldErm (mod folder layout)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          mkdir "%GITHUB_WORKSPACE%\package\mv_world_erm\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_world_erm\Lang"
+          for %%f in ("%GITHUB_WORKSPACE%\out\mv_world_erm\*.era" "%GITHUB_WORKSPACE%\out\mv_world_erm\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_world_erm\eraplugins\"
+          copy /y "Gameplay_MvWorldErm\Lang\mv_world_erm.json" "%GITHUB_WORKSPACE%\package\mv_world_erm\Lang\"
+          copy /y "Gameplay_MvWorldErm\README_KO.md" "%GITHUB_WORKSPACE%\package\mv_world_erm\"
+          copy /y "Gameplay_MvWorldErm\mv_world_erm_examples.erm" "%GITHUB_WORKSPACE%\package\mv_world_erm\"
+          dir /s /b "%GITHUB_WORKSPACE%\package\mv_world_erm"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mv_world_erm
+          path: package/mv_world_erm/
+          if-no-files-found: error
