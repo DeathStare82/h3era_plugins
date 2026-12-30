@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7C0B5F6E-2A41-4D0B-9E57-6B1C8D3F4A92}</ProjectGuid>
+    <RootNamespace>GameplayMvWorldErm</RootNamespace>
+    <Keyword>Win32Proj</Keyword>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemGroup>
+    <ClInclude Include="framework.h" />
+    <ClInclude Include="MvwCore.h" />
+    <ClInclude Include="MvwRules.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\headers\Era\era.cpp" />
+    <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="MvwCore.cpp" />
+    <ClCompile Include="MvwTowns.cpp" />
+    <ClCompile Include="MvwMarket.cpp" />
+    <ClCompile Include="MvwDwelling.cpp" />
+    <ClCompile Include="MvwTerrain.cpp" />
+    <ClCompile Include="MvwHillFort.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="README_KO.md" />
+    <None Include="mv_world_erm_examples.erm" />
+    <None Include="Lang\mv_world_erm.json" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

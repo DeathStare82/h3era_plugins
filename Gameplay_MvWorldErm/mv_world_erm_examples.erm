@@ -1,0 +1,92 @@
+ZVSE2
+
+; Gameplay_MvWorldErm (MV_WorldErm) examples. Put this file into the Data\s folder of a test map or mod.
+; Only Example 0 is on. To turn an example on, replace the first character * with ! on its lines.
+; !?PI runs once, when a NEW game starts. It does not run for a loaded game or after F12.
+
+; Example 0 (on): on the first day of a new game, show whether all parts of the plugin are connected.
+;   Expected: version 5, parts 2047 of 2047. MvWorldErm.log (next to the game's exe) tells which part is missing and why.
+!?FU(OnEveryDay);
+!!FU&-1000:E;
+!!VRy1:Sc;
+!!FU&y1<>1:E;
+!!FU(MVW_Debug):P?y2/?y3/?y4;
+!!IF:M^MV_WorldErm: version %y2, connected parts %y3 of %y4^;
+
+; Example 1 (off): all towns share one list, as in the game. Artifact 93 in place 1, 128 in place 7, renewed every
+;   Monday (every 7 days, on the 1st of them).
+*?PI;
+*!FU(MVW_SetMerchantSlot):P-1/1/93;
+*!FU(MVW_SetMerchantSlot):P-1/7/128;
+*!FU(MVW_SetMerchantRenew):P-1/7/1;
+
+; Example 2 (off): every town sells its own artifacts. Every Dungeon (town type 5) gets artifact 128 in place 7 and is
+;   never renewed, the others are renewed every 14 days.
+*?PI;
+*!FU(MVW_SetMerchantMode):P1;
+*!FU(MVW_SetMerchantRenew):P-1/14/1;
+*!FU(MVW_TownInfo):P0/?y1;
+*!VRy1:-1;
+*!re i/0/y1;
+*!VRy2:Si;
+*!FU(MVW_TownInfo):Py2/?y3/?y4/?y5/?y6/?y7;
+*!FU(MVW_SetMerchantSlot)&y7=5:Py2/7/128;
+*!FU(MVW_SetMerchantRenew)&y7=5:Py2/0;
+*!en;
+
+; Example 3 (off): every Black Market of the map is renewed on the first day of every month.
+*?PI;
+*!FU(MVW_SetBlackMarketRenew):P-1/0/0/28/1;
+
+; Example 4 (off): when a hero visits a Black Market, show what it sells before its window opens.
+*?OB7;
+*!FU&-1000:E;
+*!FU(MVW_GetBlackMarketArts):Pv998/v999/v1000/?y1/?y2/?y3/?y4/?y5/?y6/?y7;
+*!FU(MVW_GetBlackMarketRenew):Pv998/v999/v1000/?y8/?y9/?y10/?y11;
+*!IF:M^Artifacts %y1 %y2 %y3 %y4 %y5 %y6 %y7, next renewal on day %y10 (0 = never), today is day %y11^;
+
+; Example 5 (off): after every renewal put a random relic (class 16) into place 7.
+;   x1 = 0 Artifact Merchants / 1 Black Market, x2 = town number (-1 = shared list) or number of the Black Market,
+;   x3 x4 x5 = coordinates (-1 for the shared list), x6 = 0 its day came / 1 renewed by a script.
+*?FU(MVW_OnMarketRenew);
+*!UN:J6/16/?y1;
+*!FU(MVW_SetMerchantSlot)&x1=0:Px2/7/y1;
+*!FU(MVW_SetBlackMarketSlot)&x1=1:Px3/x4/x5/7/y1;
+
+; Example 6 (off): the creatures of level 1 dwellings cost gold, as in all other dwellings.
+*?PI;
+*!FU(MVW_FreeLevel1Dwelling):P0;
+
+; Example 7 (off): heroes may recruit in the dwellings of their allies, in dwellings of every level.
+*?PI;
+*!FU(MVW_RecruitAllyDwelling):P1;
+
+; Example 8 (off): every day, show both settings of the dwellings.
+*?FU(OnEveryDay);
+*!FU&-1000:E;
+*!FU(MVW_FreeLevel1Dwelling):P?y1;
+*!FU(MVW_RecruitAllyDwelling):P?y2;
+*!IF:M^Level 1 dwellings are free: %y1, recruiting in the dwellings of allies: %y2^;
+
+; Example 9 (off): native terrain of Conflux on this map = snow (3). Town types 0..8, terrains 0 dirt, 1 sand, 2 grass,
+; 3 snow, 4 swamp, 5 rough, 6 subterranean, 7 lava. The start values are in Lang\mv_world_erm.json.
+*?PI;
+*!FU(MVW_NativeTerrain):P8/3;
+
+; Example 10 (off): show the native terrain of Conflux.
+*?PI;
+*!FU(MVW_NativeTerrain):P8/?y1;
+*!IF:M^Native terrain of Conflux: %y1^;
+
+; Example 11 (off): Hill Forts of subtype 0 do not upgrade level 7, level 1 costs half the price of a town,
+; level 5 is free and level 6 costs twice the price of a town. P(subtype)/(level)/(1 yes, 0 no)/(percent).
+*?PI;
+*!FU(MVW_HillFort):P0/7/0;
+*!FU(MVW_HillFort):P0/1/1/50;
+*!FU(MVW_HillFort):P0/5/1/0;
+*!FU(MVW_HillFort):P0/6/1/200;
+
+; Example 12 (off): show the rule of level 2 in Hill Forts of subtype 0.
+*?PI;
+*!FU(MVW_HillFort):P0/2/?y1/?y2;
+*!IF:M^Level 2: upgrades %y1, price %y2 percent^;
