@@ -42,6 +42,17 @@ constexpr int SPELL_X = 7;
 constexpr int SPELL_WIDTH = 64;
 constexpr int SPELL_Y = 268;
 
+// 원래 배너의 마법 그림 세 칸 (0x46CA00: x 15, y 169/207/245, 48x36). 넓힌 배너에서는 그 자리에 우리 글이 있다.
+constexpr int NATIVE_SPELL_AREA_X = 15;
+constexpr int NATIVE_SPELL_AREA_Y = 169;
+constexpr int NATIVE_SPELL_AREA_WIDTH = 48;
+constexpr int NATIVE_SPELL_AREA_HEIGHT = 245 + 36 - 169;
+constexpr int NATIVE_FIRST_ITEM_ID = 2200; // 원래 배너의 항목 번호 2200~2218 (0x898~0x8AA)
+constexpr int NATIVE_LAST_ITEM_ID = 2218;
+constexpr DWORD TEXT_VTABLE = 0x642DC0;
+constexpr int PANEL_PARENT_OFFSET = 0x24; // H3DlgBasePanel::parent
+constexpr const char *OVERLAY_LOG = "Runtime\\mv_stackinfo_banner.log";
+
 constexpr const char *GOOD_COLOR = "LightGreen";
 constexpr const char *BAD_COLOR = "Orange";
 
@@ -169,6 +180,79 @@ int ResolvePanelColor(H3CombatCreature *stack, H3Hero *hero)
             return player;
     }
     return -1;
+}
+
+// 원래 배너 또는 이 플러그인이 만든 항목인가
+bool IsKnownItem(int id)
+{
+    return (id >= NATIVE_FIRST_ITEM_ID && id <= NATIVE_LAST_ITEM_ID) ||
+           (id >= ROW_FIRST_ITEM_ID && id < ROW_FIRST_ITEM_ID + static_cast<int>(BATTLE_PREVIEW_ROWS) * 2) ||
+           id == EXTENSION_BG_ID || id == SPELL_TITLE_ID ||
+           (id >= SPELL_FIRST_ITEM_ID && id < SPELL_FIRST_ITEM_ID + BATTLE_PREVIEW_SPELL_ROWS * 2);
+}
+
+// 항목이 원래 마법 그림 자리에 걸치는가 (whole: 그 안에 다 들어가는가)
+bool OverNativeSpells(const H3DlgBasePanel *panel, H3DlgItem *item, bool whole)
+{
+    const int x = item->GetX() - panel->GetX();
+    const int y = item->GetY() - panel->GetY();
+    const int right = NATIVE_SPELL_AREA_X + NATIVE_SPELL_AREA_WIDTH;
+    const int bottom = NATIVE_SPELL_AREA_Y + NATIVE_SPELL_AREA_HEIGHT;
+    if (whole)
+        return x >= NATIVE_SPELL_AREA_X && x + item->GetWidth() <= right && y >= NATIVE_SPELL_AREA_Y &&
+               y + item->GetHeight() <= bottom;
+    return x < right && x + item->GetWidth() > NATIVE_SPELL_AREA_X && y < bottom && y + item->GetHeight() > NATIVE_SPELL_AREA_Y;
+}
+
+// 숨긴 항목을 처음 숨길 때 한 번 적는다 (그 전에는 "없음"). 그래도 글이 보이면 이 파일로 다음 원인을 찾는다.
+void LogOverlays(const H3DlgBasePanel *panel, const std::vector<H3DlgItem *> &hidden)
+{
+    static int written = 0; // 1: "없음"을 적었다, 2: 숨긴 항목을 적었다
+    if (written == 2 || (hidden.empty() && written))
+        return;
+    written = hidden.empty() ? 1 : 2;
+    FILE *file = nullptr;
+    if (fopen_s(&file, OVERLAY_LOG, "w") || !file)
+        return;
+    std::fprintf(file, "Combat_MVStackInfoDlg: items of other plugins over the old spell pictures of the battle banner\n");
+    if (hidden.empty())
+        std::fprintf(file, "none found\n");
+    for (H3DlgItem *item : hidden)
+    {
+        const DWORD vtable = *reinterpret_cast<DWORD *>(item);
+        char path[MAX_PATH] = "game";
+        HMODULE module = nullptr;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(vtable), &module) && module && module != GetModuleHandleA(nullptr))
+            GetModuleFileNameA(module, path, MAX_PATH);
+        std::fprintf(file, "hidden: id %d at %d,%d size %dx%d, type %08X (%s)", item->GetID(),
+                     item->GetX() - panel->GetX(), item->GetY() - panel->GetY(), item->GetWidth(), item->GetHeight(),
+                     static_cast<unsigned>(vtable), path);
+        if (vtable == TEXT_VTABLE)
+            std::fprintf(file, ", text \"%s\"", item->Cast<H3DlgText>()->GetH3String().String());
+        std::fprintf(file, "\n");
+    }
+    fclose(file);
+}
+
+// 다른 플러그인이 원래 마법 그림 위에 얹은 항목(예: 남은 턴 "x4")을 숨긴다. 배너에 넣은 것도, 배너를 가진
+// 전투 화면에 바로 넣은 것도 찾는다 (화면 쪽은 그 자리 안에 다 들어가는 것만).
+void HideOverlays(H3DlgBasePanel *panel)
+{
+    std::vector<H3DlgItem *> hidden;
+    const auto hide = [&hidden](H3DlgItem *item) {
+        item->HideDeactivate();
+        if (std::find(hidden.begin(), hidden.end(), item) == hidden.end())
+            hidden.push_back(item);
+    };
+    for (H3DlgItem *item : panel->GetItems())
+        if (item && !IsKnownItem(item->GetID()) && OverNativeSpells(panel, item, false))
+            hide(item);
+    if (H3BaseDlg *parent = *reinterpret_cast<H3BaseDlg **>(reinterpret_cast<BYTE *>(panel) + PANEL_PARENT_OFFSET))
+        for (H3DlgItem *item : parent->GetList())
+            if (item && !IsKnownItem(item->GetID()) && OverNativeSpells(panel, item, true))
+                hide(item);
+    LogOverlays(panel, hidden);
 }
 
 } // namespace
@@ -418,7 +502,8 @@ void __stdcall MonPreview::H3CombatMonsterPanel_Prepare(HiHook *hook, H3CombatMo
 void __stdcall MonPreview::H3DlgBasePanel_Redraw(HiHook *hook, H3DlgBasePanel *panel, BOOL8 redraw,
                                                int firstId, int lastId)
 {
-    // 게임은 배너를 보일 때 모든 항목을 다시 켠다. 글로 바꾼 그림들은 그리기 직전에 다시 숨긴다.
+    // 게임은 배너를 보일 때 모든 항목을 다시 켠다. 글로 바꾼 그림들과, 다른 플러그인이 그 위에 얹은 것은
+    // 그리기 직전에 다시 숨긴다.
     if (auto *items = Get().FindPanelItems(panel))
     {
         for (auto *item : items->nativeSpellItems)
@@ -427,6 +512,7 @@ void __stdcall MonPreview::H3DlgBasePanel_Redraw(HiHook *hook, H3DlgBasePanel *p
         for (auto *item : items->moraleLuckIcons)
             if (item)
                 item->HideDeactivate();
+        HideOverlays(panel);
     }
     THISCALL_4(void, hook->GetDefaultFunc(), panel, redraw, firstId, lastId);
 }
