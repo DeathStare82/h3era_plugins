@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -255,7 +256,57 @@ void HideOverlays(H3DlgBasePanel *panel)
     LogOverlays(panel, hidden);
 }
 
+std::string AssocStr(const std::string &name)
+{
+    const char *value = Era::GetAssocVarStrValue(name.c_str()); // Era가 새로 할당해서 돌려준다 → MemFree
+    std::string out = value ? value : "";
+    if (value)
+        Era::MemFree(value);
+    return out;
+}
+
+constexpr int STACKS_PER_SIDE = 21;
+constexpr int MAX_ERM_SPELL_ROWS = 100;
 } // namespace
+
+// 적용된 마법 목록: 유닛 정보창(우클릭, ERM CM4)과 같은 ERM 함수 FU(Mv_AppliedSpellList)로 만든다
+// (The Multiverse - 10. Hint.erm). x1 = 부대 번호(0~41), x2 = 1(배너용)로 부르면 함수가 남겨 둔다:
+//   SN:W^Mv_BnSp_Count^             줄 수
+//   SN:W^Mv_BnSp_<n>_Name^           마법 이름
+//   SN:W^Mv_BnSp_<n>_Color^          글자색 코드 ({~LightGreen} 이로움 / {~Pink} 해로움 / {~White})
+//   SN:W^Mv_BnSp_<n>_Turns^          남은 턴 (숫자, 또는 ∞)
+// 함수 번호는 ERM이 i^Mv_AppliedSpellList_Func^ 에 넣어 둔다 (ERA 3.9 이후는 함수 이름의 변수에도 있다).
+bool ErmSpellRows(const H3CombatCreature *stack, std::vector<BannerSpellRow> &rows)
+{
+    rows.clear();
+    if (!stack || !Era::GetArgXVars || !Era::FireErmEvent || !Era::GetAssocVarIntValue || !Era::SetAssocVarIntValue)
+        return false;
+    int function = Era::GetAssocVarIntValue("Mv_AppliedSpellList_Func");
+    if (function <= 0)
+        function = Era::GetAssocVarIntValue("Mv_AppliedSpellList");
+    Era::TXVars *args = Era::GetArgXVars();
+    if (function <= 0 || !args)
+        return false;
+
+    Era::TXVars saved;
+    std::memcpy(saved, *args, sizeof(saved));
+    std::memset(*args, 0, sizeof(saved));
+    (*args)[0] = stack->side * STACKS_PER_SIDE + stack->sideIndex;
+    (*args)[1] = 1;
+    Era::SetAssocVarIntValue("Mv_BnSp_Count", -1); // 함수가 돌지 않았으면 -1 그대로
+    Era::FireErmEvent(function);
+    std::memcpy(*args, saved, sizeof(saved));
+
+    const int count = Era::GetAssocVarIntValue("Mv_BnSp_Count");
+    if (count < 0)
+        return false;
+    for (int n = 1; n <= count && n <= MAX_ERM_SPELL_ROWS; ++n)
+    {
+        const std::string base = "Mv_BnSp_" + std::to_string(n) + "_";
+        rows.push_back({AssocStr(base + "Name"), AssocStr(base + "Color"), AssocStr(base + "Turns")});
+    }
+    return true;
+}
 
 MonPreview::PanelItems MonPreview::CollectPanelItems(H3CombatMonsterPanel *panel)
 {
@@ -567,32 +618,49 @@ void MonPreview::UpdateExtendedPanel(H3CombatMonsterPanel *panel, H3CombatCreatu
 // 칸이 모자라면 마지막 줄에 "외 3개" 처럼 적는다.
 void MonPreview::UpdateSpellRows(const PanelItems &items, const H3CombatCreature *stack)
 {
-    const ActiveSpellList spells = CollectActiveSpells(stack);
+    // 유닛 정보창과 같은 목록 (ERM). ERM에 그 함수가 없으면 예전처럼 걸린 효과 칸을 그대로 보인다.
+    std::vector<BannerSpellRow> erm;
+    const bool fromErm = ErmSpellRows(stack, erm);
+    const ActiveSpellList spells = fromErm ? ActiveSpellList{} : CollectActiveSpells(stack);
+    const int count = fromErm ? static_cast<int>(erm.size()) : spells.count;
     SetText(items.spellTitle, Coloured(mvText::Get(mvText::SPELLS), "LightBlue").c_str());
 
-    const int shown = spells.count > BATTLE_PREVIEW_SPELL_ROWS ? BATTLE_PREVIEW_SPELL_ROWS - 1 : spells.count;
+    const int shown = count > BATTLE_PREVIEW_SPELL_ROWS ? BATTLE_PREVIEW_SPELL_ROWS - 1 : count;
     for (int row = 0; row < BATTLE_PREVIEW_SPELL_ROWS; ++row)
     {
         std::string name, turns;
         if (row < shown)
         {
-            const int spellId = spells.ids[row];
-            if (HasVisibleSpellDuration(spellId) && stack->activeSpellDuration[spellId] > 0)
-                turns = std::to_string(stack->activeSpellDuration[spellId]);
+            std::string plain, color;
+            if (fromErm)
+            {
+                plain = erm[row].name;
+                color = erm[row].color;
+                turns = erm[row].turns;
+            }
+            else
+            {
+                const int spellId = spells.ids[row];
+                if (HasVisibleSpellDuration(spellId) && stack->activeSpellDuration[spellId] > 0)
+                    turns = std::to_string(stack->activeSpellDuration[spellId]);
+                plain = SpellName(spellId);
+                const int target = static_cast<int>(H3Spell::Get()[spellId].type);
+                if (target)
+                    color = std::string("{~") + (target > 0 ? GOOD_COLOR : BAD_COLOR) + "}";
+            }
             H3FontLoader font(NH3Dlg::Text::TINY);
             const int turnsWidth = turns.empty() || !font.Get() ? 0 : font->GetMaxLineWidth(turns.c_str()) + 3;
-            name = FitText(SpellName(spellId), SPELL_WIDTH - turnsWidth);
-            const int target = static_cast<int>(H3Spell::Get()[spellId].type);
-            if (target)
-                name = Coloured(name, target > 0 ? GOOD_COLOR : BAD_COLOR);
+            name = FitText(plain, SPELL_WIDTH - turnsWidth);
+            if (!color.empty())
+                name = color + name + "{~}";
         }
-        else if (row == shown && spells.count > shown)
+        else if (row == shown && count > shown)
         {
             char more[32];
-            std::snprintf(more, sizeof(more), mvText::Get(mvText::MORE_SPELLS), spells.count - shown);
+            std::snprintf(more, sizeof(more), mvText::Get(mvText::MORE_SPELLS), count - shown);
             name = more;
         }
-        else if (row == 0 && !spells.count)
+        else if (row == 0 && !count)
             name = mvText::Get(mvText::NO_SPELLS);
         SetText(items.spells[row].name, name.empty() ? h3_NullString : name.c_str());
         SetText(items.spells[row].value, turns.empty() ? h3_NullString : turns.c_str());

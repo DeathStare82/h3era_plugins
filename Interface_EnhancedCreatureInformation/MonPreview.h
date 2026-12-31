@@ -2,6 +2,7 @@
 #include "pch.h"
 
 #include <array>
+#include <string>
 #include <vector>
 
 // 전장에서 부대에 마우스를 올렸을 때 영웅 초상화 아래에 나오는 배너
@@ -38,6 +39,17 @@ enum class Row : unsigned
 
 constexpr unsigned BATTLE_PREVIEW_ROWS = static_cast<unsigned>(Row::Count);
 constexpr int BATTLE_PREVIEW_SPELL_ROWS = 8;
+
+// 배너의 "적용된 마법" 한 줄. 모드의 ERM 함수 FU(Mv_AppliedSpellList)가 유닛 정보창과 같은 목록을 만들어 준다.
+struct BannerSpellRow
+{
+    std::string name;  // 마법 이름 (정보창과 같음)
+    std::string color; // 글자색 코드, 예: {~LightGreen}
+    std::string turns; // 남은 턴 (숫자 또는 ∞)
+};
+
+// ERM 함수를 불러 목록을 받는다. 함수가 없으면(ERM을 아직 안 바꿨으면) false.
+bool ErmSpellRows(const h3::H3CombatCreature *stack, std::vector<BannerSpellRow> &rows);
 constexpr int NATIVE_PREVIEW_SPELL_ITEMS = NATIVE_SPELL_LAST_ID - NATIVE_SPELL_FIRST_ID + 1;
 
 class MonPreview : public IGamePatch
