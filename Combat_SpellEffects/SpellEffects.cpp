@@ -91,6 +91,15 @@ constexpr UINT SHOOT_ANIMATED_MISSILE = 0x467990; // shootAnimatedMissile(sx, sy
 constexpr UINT SPELL_EFFECT_ON_STACK = 0x4963C0;  // spellEffect(effect, army *target, delay, bool doWince)
 constexpr UINT SHOW_MASS_SPELL = 0x5A6AD0;        // showMassSpell(bool (&effected)[2][20], effect, bool wince)
 constexpr UINT DO_BOLT = 0x5A5F30;                // doBolt(17 arguments), see PlayLightning
+// doBolt's colour numbers (homm3-decomp include/cmbtmgr.h, drawBolt): 300 and 303 the spectrum, 302 green and
+// 304 white from tables, 305 Chain Lightning's white to pale blue (written in the code); any other number is one
+// 16-bit pixel colour for the whole bolt.
+constexpr INT32 BOLT_SPECTRUM = 0x12C;
+constexpr INT32 BOLT_GREEN = 0x12E;
+constexpr INT32 BOLT_SPECTRUM_BACK = 0x12F;
+constexpr INT32 BOLT_WHITE = 0x130;
+constexpr INT32 BOLT_CHAIN = 0x131;
+constexpr INT32 BOLT_TABLE_SPAN = 10; // the green and white tables have 5 steps from the edge to the middle
 constexpr UINT DO_BOLT_SPEED_READ = 0x5A601C;     // fmul dword ptr [reg*4 + combat speed factors]
 constexpr UINT REDRAW = 0x493FC0;                 // drawFrame(update, limitCreature, limitDraw, delay, bg, wait)
 constexpr UINT IS_QUICK_COMBAT = 0x46A080;        // isQuickCombat() -> BOOL8
@@ -241,12 +250,23 @@ struct DisruptingSettings
     }
 };
 
+// A bolt colour from the json: "255, 255, 0" (red, green, blue) or one of doBolt's colour numbers.
+struct BoltColour
+{
+    BOOL rgb = TRUE;
+    INT32 code = BOLT_CHAIN; // when not rgb
+    INT32 red = 255, green = 255, blue = 0;
+    UINT8 steps[5][3] = {};  // rgb with gradient: edge (0) to middle (4), in place of drawBolt's white table
+};
+
 struct LightningSettings
 {
     BOOL enabled = TRUE;
     SpellList spells;
     BOOL chainLightning = FALSE; // also start Chain Lightning from the hand
-    INT32 color = 0x131;         // 305 = Chain Lightning colours
+    BoltColour color;            // the plugin's bolts (Lightning Bolt from the hand, SE_PlayRay)
+    BoltColour chainColor;       // the game's bolts from stack to stack in Chain Lightning
+    BOOL gradient = TRUE;        // rgb colours: dark edge, light middle (else one colour)
     INT32 startThickness = 9;
     INT32 endThickness = 3;
     INT32 forks = 0;             // doBolt splitFrequency: 0 = one bolt, else forks every about this many pixels
@@ -389,6 +409,43 @@ void ReadText(const char *key, char *target, size_t size)
         std::snprintf(target, size, "%s", text);
 }
 
+// The light middle and the darker edge of a bolt of one colour, as drawBolt's white table has them.
+void MakeBoltSteps(BoltColour &c)
+{
+    for (INT32 i = 0; i < 5; ++i)
+    {
+        const double t = i / 4.0;
+        const auto step = [t](INT32 value) {
+            const double edge = value * 0.8;
+            const double middle = value + (255 - value) * 0.6;
+            return static_cast<UINT8>(Limit(INT32(edge + (middle - edge) * t + 0.5), 0, 255));
+        };
+        c.steps[i][0] = step(c.red);
+        c.steps[i][1] = step(c.green);
+        c.steps[i][2] = step(c.blue);
+    }
+}
+
+// "255, 255, 0": red, green, blue; "305": one of doBolt's own colour numbers.
+void ReadBoltColour(const char *key, BoltColour &c)
+{
+    SpellList numbers;
+    ReadSpells(key, numbers, "");
+    if (numbers.ids.size() == 3)
+    {
+        c.rgb = TRUE;
+        c.red = Limit(numbers.ids[0], 0, 255);
+        c.green = Limit(numbers.ids[1], 0, 255);
+        c.blue = Limit(numbers.ids[2], 0, 255);
+    }
+    else if (numbers.ids.size() == 1)
+    {
+        c.rgb = FALSE;
+        c.code = Limit(numbers.ids[0], 0, 0xFFFF);
+    }
+    MakeBoltSteps(c);
+}
+
 // "170, 70, 255": red, green, blue.
 void ReadColour(const char *key, INT32 &red, INT32 &green, INT32 &blue)
 {
@@ -460,7 +517,9 @@ void Settings::Load()
     ReadBool("spell_effects.lightning.enabled", l.enabled);
     ReadSpells("spell_effects.lightning.spells", l.spells, "17");
     ReadBool("spell_effects.lightning.chain_lightning", l.chainLightning);
-    ReadInt("spell_effects.lightning.color", l.color, 0, 0xFFFF);
+    ReadBoltColour("spell_effects.lightning.color", l.color);
+    ReadBoltColour("spell_effects.lightning.chain_color", l.chainColor);
+    ReadBool("spell_effects.lightning.color_gradient", l.gradient);
     ReadInt("spell_effects.lightning.start_thickness", l.startThickness, 1, 30);
     ReadInt("spell_effects.lightning.end_thickness", l.endThickness, 1, 30);
     ReadInt("spell_effects.lightning.forks", l.forks, 0, 400);
@@ -472,12 +531,16 @@ void Settings::Load()
     ReadInt("spell_effects.lightning.flashes", l.flashes, 1, 10);
     ReadInt("spell_effects.lightning.gap_ms", l.gapMs, 0, 1000);
     ReadBool("spell_effects.lightning.play_original", l.playOriginal);
-    // The white and green colour tables of drawBolt cover spans of up to 10 pixels; the spectrum ones 15.
-    const bool tabled = l.color == 0x12C || l.color == 0x12E || l.color == 0x12F || l.color == 0x130;
+    // The white and green colour tables of drawBolt cover spans of up to 10 pixels; the spectrum ones 15. An rgb
+    // colour with gradient is drawn through the white table.
+    const INT32 code = l.color.code;
+    const bool tabled = (l.color.rgb && l.gradient) ||
+                        (!l.color.rgb && (code == BOLT_SPECTRUM || code == BOLT_GREEN ||
+                                          code == BOLT_SPECTRUM_BACK || code == BOLT_WHITE));
     if (tabled)
     {
-        l.startThickness = (std::min)(l.startThickness, 10);
-        l.endThickness = (std::min)(l.endThickness, 10);
+        l.startThickness = (std::min)(l.startThickness, BOLT_TABLE_SPAN);
+        l.endThickness = (std::min)(l.endThickness, BOLT_TABLE_SPAN);
     }
 
     RippleSettings &r = ripple;
@@ -1516,23 +1579,121 @@ const H3CombatCreature *StackAtPoint(H3CombatManager *combat, INT32 x, INT32 y)
 //        flashLighten). Chain Lightning calls it as (0, from, to, 0, 80, 9, 2, 0x131, 10, 80, segment,
 //        (segment > 20) + 2, 0, 0, 0) with segment = distance / 10 limited to 8..30, waits 100 ms times the speed
 //        factor and redraws. handleResets = 1 would also finish the acting stack's attack animation: not wanted here.
+// drawBolt's white table (homm3-decomp DATA g_boltWhiteSpanColors, after the green one and before the spectrum):
+// found by its bytes, as the address of data moves between game versions.
+PUINT8 boltWhiteTable = nullptr;
+constexpr UINT8 BOLT_TABLES[] = {
+    0x98, 0xbc, 0x18, 0x7c, 0xd8, 0x7c, 0x24, 0xb4, 0x24, 0x0c, 0x84, 0x0c, 0x00, 0x60, 0x00, // green
+    0xc0, 0xc0, 0xc0, 0xd0, 0xd0, 0xd0, 0xe0, 0xe0, 0xe0, 0xf0, 0xf0, 0xf0, 0xff, 0xff, 0xff, // white
+    0xb4, 0x24, 0x24, 0xbc, 0x38, 0x38, 0xe0, 0x84, 0x2c, 0xec, 0xb8, 0x60, 0xf4, 0xd0, 0x7c, // spectrum...
+};
+constexpr size_t BOLT_WHITE_AT = 15;
+
+PUINT8 FindBoltTable()
+{
+    const HMODULE game = GetModuleHandleA(nullptr);
+    const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(game);
+    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(reinterpret_cast<PUINT8>(game) + dos->e_lfanew);
+    PUINT8 at = reinterpret_cast<PUINT8>(game);
+    PUINT8 const end = at + nt->OptionalHeader.SizeOfImage;
+    PUINT8 found = nullptr;
+    INT32 matches = 0;
+    while (at < end)
+    {
+        MEMORY_BASIC_INFORMATION info;
+        if (!VirtualQuery(at, &info, sizeof(info)))
+            break;
+        PUINT8 const regionEnd = (std::min)(end, static_cast<PUINT8>(info.BaseAddress) + info.RegionSize);
+        constexpr DWORD WRITE = PAGE_READWRITE | PAGE_EXECUTE_READWRITE;
+        if (info.State == MEM_COMMIT && (info.Protect & WRITE) && !(info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+        {
+            for (PUINT8 p = at; p + sizeof(BOLT_TABLES) <= regionEnd; ++p)
+                if (p[0] == BOLT_TABLES[0] && std::memcmp(p, BOLT_TABLES, sizeof(BOLT_TABLES)) == 0)
+                {
+                    found = p + BOLT_WHITE_AT;
+                    ++matches;
+                }
+        }
+        at = regionEnd;
+    }
+    return matches == 1 ? found : nullptr;
+}
+
+// While it lives, drawBolt's white table holds the given colours.
+struct BoltTableSwap
+{
+    UINT8 saved[15] = {};
+    bool active = false;
+    explicit BoltTableSwap(const UINT8 (*steps)[3])
+    {
+        if (!steps || !boltWhiteTable)
+            return;
+        std::memcpy(saved, boltWhiteTable, sizeof(saved));
+        std::memcpy(boltWhiteTable, steps, sizeof(saved));
+        active = true;
+    }
+    ~BoltTableSwap()
+    {
+        if (active)
+            std::memcpy(boltWhiteTable, saved, sizeof(saved));
+    }
+    BoltTableSwap(const BoltTableSwap &) = delete;
+    BoltTableSwap &operator=(const BoltTableSwap &) = delete;
+};
+
+// doBolt's colour number for a json colour; `steps` gets the table colours when the white table is to be swapped.
+INT32 BoltCode(const BoltColour &c, const UINT8 (*&steps)[3])
+{
+    steps = nullptr;
+    if (!c.rgb)
+        return c.code;
+    if (settings.lightning.gradient && boltWhiteTable)
+    {
+        steps = c.steps;
+        return BOLT_WHITE;
+    }
+    // One 16-bit pixel colour (5-6-5). The six numbers 300..305 mean tables, so they are stepped over.
+    INT32 pixel = ((c.red >> 3) << 11) | ((c.green >> 2) << 5) | (c.blue >> 3);
+    if (pixel >= BOLT_SPECTRUM && pixel <= BOLT_CHAIN)
+        pixel = BOLT_CHAIN + 1;
+    return pixel;
+}
+
+void DescribeBoltColour(const BoltColour &c, char *text, size_t size)
+{
+    if (!c.rgb)
+        std::snprintf(text, size, "%d (the game's colour number)", c.code);
+    else
+        std::snprintf(text, size, "%d,%d,%d (%s)", c.red, c.green, c.blue,
+                      !settings.lightning.gradient ? "one colour"
+                      : boltWhiteTable             ? "gradient"
+                                                   : "one colour, the bolt colour table was not found");
+}
+
 void PlayLightning(H3CombatManager *combat, INT32 fromX, INT32 fromY, INT32 toX, INT32 toY)
 {
     const LightningSettings &s = settings.lightning;
     const double dx = double(toX - fromX);
     const double dy = double(toY - fromY);
     const INT32 segment = Limit(INT32(std::sqrt(dx * dx + dy * dy)) / 10, 8, 30);
+    const UINT8(*steps)[3] = nullptr;
+    const INT32 code = BoltCode(s.color, steps);
 
-    char text[192];
-    std::snprintf(text, sizeof(text), "lightning: spell %d from %d,%d to %d,%d, colour %d, thickness %d -> %d",
-                  cast.spell, fromX, fromY, toX, toY, s.color, s.startThickness, s.endThickness);
+    char colour[96];
+    DescribeBoltColour(s.color, colour, sizeof(colour));
+    char text[256];
+    std::snprintf(text, sizeof(text), "lightning: spell %d from %d,%d to %d,%d, colour %s, thickness %d -> %d",
+                  cast.spell, fromX, fromY, toX, toY, colour, s.startThickness, s.endThickness);
     LogPlay(text);
 
     for (INT32 flash = 0; flash < s.flashes; ++flash)
     {
-        THISCALL_18(void, DO_BOLT, combat, 0, fromX, fromY, toX, toY, s.forks, s.forkLength, s.startThickness,
-                    s.endThickness, s.color, s.distortMin, s.distortMax, segment, (segment > 20) + 2, 0, s.drawDelay,
-                    0);
+        {
+            BoltTableSwap table(steps);
+            THISCALL_18(void, DO_BOLT, combat, 0, fromX, fromY, toX, toY, s.forks, s.forkLength, s.startThickness,
+                        s.endThickness, code, s.distortMin, s.distortMax, segment, (segment > 20) + 2, 0,
+                        s.drawDelay, 0);
+        }
         Wait(ScaledDelay(s.holdMs));
         Redraw(combat, 1, 0, 0); // takes the bolt off
         if (flash + 1 < s.flashes)
@@ -1927,6 +2088,31 @@ bool WantsLightning(H3CombatManager *combat, INT32 effect, const H3CombatCreatur
     return (bolt || chain) && CanAnimate(combat);
 }
 
+bool chainColourOn = false; // set by Install: doBolt is hooked for Chain Lightning's own bolts
+
+// doBolt: Chain Lightning's bolts from stack to stack (castSpell passes colour 305) get the chain_color colour.
+void __stdcall BoltHook(HiHook *hook, H3CombatManager *combat, INT32 handleResets, INT32 sourceX, INT32 sourceY,
+                        INT32 destX, INT32 destY, INT32 splitFrequency, INT32 maxSplitLength, INT32 startThickness,
+                        INT32 endThickness, INT32 color, INT32 angleDistortMin, INT32 angleDistortMax,
+                        INT32 segmentLength, INT32 drawsPerSegment, INT32 distortAlways, INT32 delay,
+                        INT32 flashLighten)
+{
+    const UINT8(*steps)[3] = nullptr;
+    if (chainColourOn && !busy && cast.active && cast.spell == SPELL_CHAIN_LIGHTNING && color == BOLT_CHAIN)
+    {
+        color = BoltCode(settings.lightning.chainColor, steps);
+        if (steps || color == BOLT_WHITE || color == BOLT_GREEN)
+        {
+            startThickness = (std::min)(startThickness, BOLT_TABLE_SPAN);
+            endThickness = (std::min)(endThickness, BOLT_TABLE_SPAN);
+        }
+    }
+    BoltTableSwap table(steps);
+    THISCALL_18(void, hook->GetDefaultFunc(), combat, handleResets, sourceX, sourceY, destX, destY, splitFrequency,
+                maxSplitLength, startThickness, endThickness, color, angleDistortMin, angleDistortMax, segmentLength,
+                drawsPerSegment, distortAlways, delay, flashLighten);
+}
+
 // Good luck: animation 18 on the very stack whose strike or shot is running, and no spell cast inside it.
 // The Fortune spell (one stack or many), !!BM:V18 and other plugins play the same number elsewhere: unchanged.
 bool WantsRainbow(H3CombatManager *combat, INT32 effect, const H3CombatCreature *target)
@@ -2222,6 +2408,7 @@ void Install(PatcherInstance *patcher)
     const INT32 massCalls = CountCalls(CAST_SPELL, CAST_SPELL_SIZE, SHOW_MASS_SPELL);
     const bool boltKnown = SpeedTableReadMatches(DO_BOLT_SPEED_READ);
     boltOn = boltKnown;
+    boltWhiteTable = FindBoltTable();
     char text[256];
     std::snprintf(text, sizeof(text),
                   "castSpell 0x%X calls: shootAnimatedMissile %d, spellEffect %d, showMassSpell %d; doBolt %s",
@@ -2240,6 +2427,19 @@ void Install(PatcherInstance *patcher)
     Log("Init", text);
     LogSpells("lightning", lightning, settings.lightning.spells, text, sizeof(text));
     Log("Init", text);
+    // Chain Lightning's own bolts: a colour other than the game's 305, and doBolt as the plugin knows it.
+    const BoltColour &chain = settings.lightning.chainColor;
+    const bool chainColour = (chain.rgb || chain.code != BOLT_CHAIN) && boltKnown && effectCalls > 0 &&
+                             (ByteAt(DO_BOLT) == 0x55 || ByteAt(DO_BOLT) == 0xE9);
+    {
+        char hand[96];
+        char chainText[96];
+        DescribeBoltColour(settings.lightning.color, hand, sizeof(hand));
+        DescribeBoltColour(chain, chainText, sizeof(chainText));
+        std::snprintf(text, sizeof(text), "lightning colours: from the hand %s; Chain Lightning between stacks %s%s",
+                      hand, chainText, chainColour ? "" : " (not changed: the game's own)");
+        Log("Init", text);
+    }
     LogSpells("death ripple", ripple, settings.ripple.spells, text, sizeof(text));
     Log("Init", text);
 
@@ -2275,7 +2475,11 @@ void Install(PatcherInstance *patcher)
                   CountCalls(RANGE_ATTACK, RANGE_ATTACK_SIZE, SPELL_EFFECT_ON_STACK));
     Log("Init", text);
 
-    if (!coldRay && !disrupting && !lightning && !ripple && !rainbow)
+    if (chainColour)
+        chainColourOn = patcher->WriteHiHook(DO_BOLT, SPLICE_, EXTENDED_, THISCALL_,
+                                             reinterpret_cast<void *>(BoltHook)) != nullptr;
+
+    if (!coldRay && !disrupting && !lightning && !ripple && !rainbow && !chainColourOn)
         return;
     // Also for the rainbow alone: a spell cast inside a strike is no luck.
     patcher->WriteHiHook(CAST_SPELL, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(CastSpellHook));
