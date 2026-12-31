@@ -1050,6 +1050,22 @@ bool IsRestartKey(const H3CombatManager *combat, const H3Msg *msg)
            !msg->IsAltPressed() && !msg->IsCtrlPressed() && !msg->IsShiftPressed() && !IsNetworkDuel(combat);
 }
 
+// ------------------------------------------------------------------------------------------ the Default button
+// The game's Default (0x46F3E4) gives every option item its new look: it looks each one up by its number (0x5FF5B0) and
+// sends it a message (0x5FED80) without checking that it was found. BattleSpeed.era takes the three speed buttons away
+// (230..232: it jumps over their making at 0x46E1F0) and puts ten of its own in; it changes that loop of Default too,
+// but where that change is not in effect (seen in the Multiverse: the loop still starts at 230), Default ends the game
+// on the first missing button. Each of these twelve calls now passes over an item that is not there.
+constexpr DWORD DEFAULT_ITEM_CALLS[] = {0x46F405, 0x46F42E, 0x46F44E, 0x46F46E, 0x46F48D, 0x46F4AD,
+                                        0x46F4CD, 0x46F4EC, 0x46F50C, 0x46F52C, 0x46F553, 0x46F57B};
+
+int __stdcall DefaultItemMessage(HiHook *h, H3DlgItem *item, int command, int value)
+{
+    if (!item)
+        return 0;
+    return THISCALL_3(int, h->GetDefaultFunc(), item, command, value);
+}
+
 // ------------------------------------------------------------------------------------------ N: to the new game screen
 // N on the adventure map (advManager::processKeyPress, 0x4092CC) asks the game's own question, puts 101 (PAGE_NEW_GAME)
 // into the game menu target (0x697728) and closes the map: advManager::main (0x408710) answers its message with
@@ -1376,6 +1392,8 @@ void battleOptions::Install(PatcherInstance *pi)
     pi->WriteHiHook(BATTLE_LOOP, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(BattleLoop));
     pi->WriteHiHook(PLAYER_MESSAGE, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(PlayerMessage));
     pi->WriteHiHook(MESSAGE_BOX, SPLICE_, EXTENDED_, FASTCALL_, reinterpret_cast<void *>(MessageBoxHook));
+    for (const DWORD call : DEFAULT_ITEM_CALLS)
+        pi->WriteHiHook(call, CALL_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(DefaultItemMessage));
     pi->WriteHiHook(quit::ADVENTURE_MAIN, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(quit::AdventureMain));
     pi->WriteHiHook(quit::START_BATTLE, SPLICE_, EXTENDED_, THISCALL_, reinterpret_cast<void *>(quit::StartBattle));
     pi->WriteLoHook(quit::BATTLE_CLOSED, quit::BattleClosed);
