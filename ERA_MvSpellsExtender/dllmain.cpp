@@ -34,6 +34,8 @@ static _ERH_(OnAfterWog)
     mvs::InstallHeroHooks(_PI);
     mvs::InstallGuildHooks(_PI);
     mvs::InstallCastHooks(_PI);
+    mvs::LoadRecallSettings();
+    mvs::InstallRecallHooks(_PI);
     mvs::Log("Hooks on: %u (all = %u)", mvs::hookBits, UINT(mvs::HOOK_ALL));
 }
 
@@ -41,6 +43,7 @@ static _ERH_(OnAfterReloadLanguageData)
 {
     mvs::LoadJson();
     mvs::ApplyJson(true, true);
+    mvs::LoadRecallSettings();
 }
 
 // Leaving the adventure map (to the main menu, before a load, at the end of a game): the next game starts empty.
@@ -92,6 +95,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             Era::RegisterHandler(OnDebug, "MVS_Debug");
             mvs::RegisterHeroFunctions();
             mvs::RegisterCastFunctions();
+            mvs::RegisterRecallFunctions();
         }
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:

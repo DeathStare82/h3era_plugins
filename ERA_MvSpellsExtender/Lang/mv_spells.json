@@ -1,5 +1,8 @@
 {
   "mv_spells": {
+    "4": {
+      "cast_by_erm": "1"
+    },
     "70": {
       "name": "석화",
       "short_name": "석화",
@@ -684,5 +687,29 @@
       "desc_2": "(설명은 ERM에서 넣습니다)",
       "desc_3": "(설명은 ERM에서 넣습니다)"
     }
+  },
+  "mv_spells_recall_ai": {
+    "enabled": "1",
+    "spell": "4",
+    "turn_start": "1",
+    "object_visit": "1",
+    "min_distance": "6",
+    "max_percent": "100",
+    "max_move_percent": "50",
+    "army_gain_percent": "20",
+    "artifact_gain": "3000",
+    "spell_gain": "3",
+    "spell_min_level": "2",
+    "mix_factions": "0",
+    "explore_radius": "6",
+    "explore_pickups": "2",
+    "explore_fog_percent": "25",
+    "mana_reserve_casts": "2",
+    "per_player_day": "1",
+    "nearby_heroes": "1",
+    "transfer": "0",
+    "message": "1",
+    "message_text": "{caster} 이(가) 리콜로 {target} 을(를) 데려왔습니다. (이동력 {cost} 사용)",
+    "cost_function": "DSP - Calculate the movement points to teleporting hero"
   }
 }

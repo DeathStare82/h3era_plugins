@@ -29,6 +29,7 @@
     <ClCompile Include="HeroSpells.cpp" />
     <ClCompile Include="MageGuild.cpp" />
     <ClCompile Include="CastControl.cpp" />
+    <ClCompile Include="RecallAi.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />

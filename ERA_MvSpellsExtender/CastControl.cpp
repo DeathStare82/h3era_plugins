@@ -799,7 +799,19 @@ _LHF_(HookMapCast)
             THISCALL_2(void, REMOVE_MANA, hero, cost);
     }
     else
-        Log("Spell %d was cast on the adventure map, but no script has !?FU(MVS_OnAdventureCast)", spell);
+    {
+        // No script function: the mana goes as with x5 = 1 (a script may do the effect elsewhere, e.g. in !?MG1,
+        // as the mod's Recall does for spell 4 with "cast_by_erm").
+        THISCALL_2(void, REMOVE_MANA, hero, cost);
+        static bool told = false;
+        if (!told)
+        {
+            told = true;
+            Log("Spell %d was cast on the adventure map and no script has !?FU(MVS_OnAdventureCast): only the mana "
+                "was spent (the game's own effect is off by \"cast_by_erm\")",
+                spell);
+        }
+    }
     c->return_address = MAP_CAST_END;
     return NO_EXEC_DEFAULT;
 }

@@ -9,6 +9,8 @@
 //   skills. Learning spell 70+ through the game would overwrite other hero data, so this plugin keeps spells 70+
 //   in its own table (saved in the savegame) and stops the game from writing past the 70 bytes.
 //
+// - Version 3: computer players cast the mod's Recall (spell 4) by themselves (RecallAi.cpp).
+//
 // - Version 2: the JSON can also change spells 0..80 (only the keys that are written), and every spell can get its
 //   own way of casting (cast_where / cast_target / cast_mode / radius / cast_by_erm, see CastControl.cpp). Spells
 //   70+ appear in the game's own spell book.
@@ -21,7 +23,7 @@
 
 namespace mvs
 {
-constexpr INT32 PLUGIN_VERSION = 2;
+constexpr INT32 PLUGIN_VERSION = 3;
 
 constexpr INT32 HERO_SPELL_BYTES = 70; // H3Hero::learnedSpells[70] / availableSpell[70]
 constexpr INT32 FIRST_JSON_SPELL = 81; // the JSON may define whole new spells from 81 to (table size - 1)
@@ -62,7 +64,8 @@ enum HookBits : UINT
     HOOK_CAN_CAST = 128, // battle: the game's "can this spell be cast here" check (also used by the AI)
     HOOK_CAST = 256,   // battle: the spell's effect (area / all targets / ERM)
     HOOK_MAP = 512,    // adventure map: spells 70+ (and cast_by_erm) go to ERM
-    HOOK_ALL = 1023,
+    HOOK_RECALL_VISIT = 1024, // computer players: Recall is also decided after an object visit
+    HOOK_ALL = 2047,
 };
 
 // cast_* keys. 0 (or -1, or no key) always means "as the game does it".
@@ -200,4 +203,9 @@ void RegisterHeroFunctions();
 
 // MageGuild.cpp
 void InstallGuildHooks(PatcherInstance *pi);
+
+// RecallAi.cpp: computer players cast Recall (spell 4 of the Multiverse mod), "mv_spells_recall_ai" in the JSON
+void LoadRecallSettings();
+void InstallRecallHooks(PatcherInstance *pi);
+void RegisterRecallFunctions();
 } // namespace mvs
