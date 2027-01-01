@@ -7,7 +7,7 @@
 
 namespace mvw
 {
-constexpr INT32 PLUGIN_VERSION = 5;
+constexpr INT32 PLUGIN_VERSION = 6;
 
 // Addresses of the game's exe (SoD 3.2 layout, the one H3API uses). The functions come from homm3-decomp (GOG
 // Complete 4.0), where game.obj sits 0x340 and events.obj 0x390 higher, tradpost.obj 0x400 and philai.obj 0x4E0

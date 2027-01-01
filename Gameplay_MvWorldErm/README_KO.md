@@ -1,6 +1,6 @@
 # MV_WorldErm 설명서
 
-**플러그인 파일**: `Gameplay_MvWorldErm.era` · **버전**: 5
+**플러그인 파일**: `Gameplay_MvWorldErm.era` · **버전**: 6
 
 멀티버스 모드에서 쓰는 **비전투용 ERM 함수 모음 플러그인**입니다. 타운, 모험 지도, 영웅처럼 전투 밖에서 쓰는 함수를 여기에 모읍니다.
 함수 이름은 모두 **`MVW_`** (**MV** **W**orldErm)로 시작합니다. 전투 함수는 MV_BattleErm(`MVB_`)과 MV_StackAbility(`MSA_`)에 있으며, 세 플러그인은 따로 써도 되고 함께 써도 됩니다.
@@ -24,7 +24,7 @@
 예제 파일을 넣고 **새 게임**을 시작하면 첫날에 아래 글이 나옵니다.
 
 ```
-MV_WorldErm: version 5, connected parts 2047 of 2047
+MV_WorldErm: version 6, connected parts 2047 of 2047
 ```
 
 `2047 of 2047` 이 아니면 11장을 보세요. 확인이 끝나면 예제 파일은 빼도 됩니다.
@@ -582,6 +582,22 @@ y1 = 플러그인 버전, y2 = 연결된 기능을 더한 값, y3 = 모두 연�
 
 플러그인은 게임 폴더(`h3era HD.exe` 가 있는 곳)에 **`MvWorldErm.log`** 를 만듭니다. 연결된 기능, 종족별 친숙지형(플러그인이 바꾸기 전과 바꾼 뒤), 잘못 부른 함수가 적힙니다. 문제가 생기면 이 파일을 보내 주세요.
 
+사람이 서식지를 방문할 때마다 어느 창이 나왔는지도 한 줄씩 적힙니다. 그림이 나오지 않으면 이 줄에서 까닭을 볼 수 있습니다.
+
+```
+Dwelling type 71 at 20/7/0, creature 138 (level 1): picture window
+```
+
+| 끝의 글 | 뜻 |
+|---|---|
+| `picture window` | 그림이 있는 창이 나옴 |
+| `it has no creatures of level 1` | 1레벨 유닛이 없는 서식지 |
+| `level 1 is paid ...` | `MVW_FreeLevel1Dwelling` 이 0(유료) |
+| `messages are turned off (!!OB:M)` | ERM이 이 오브젝트의 메시지를 끔 |
+| `network game` | 네트워크 대전 |
+| `the dwelling was not found` | 게임이 가진 서식지 목록에 없음 |
+| `the text is too long` | 메시지가 너무 김 |
+
 ### 11-3. 기능 끄기 — `Lang\mv_world_erm.json`
 
 `hooks` 의 값을 `"0"` 으로 바꾸고 게임을 다시 켜면 그 기능을 연결하지 않습니다. **숫자도 반드시 큰따옴표로 감싸세요** (`"0"`, `"1"`).
@@ -599,6 +615,7 @@ y1 = 플러그인 버전, y2 = 연결된 기능을 더한 값, y3 = 모두 연�
 
 | 버전 | 바뀐 점 |
 |---|---|
+| 6 | 1레벨 서식지의 그림이 나오지 않을 수 있던 문제 수정(WoG의 메시지 끄기 설정을 잘못 읽을 수 있었음), 서식지를 방문할 때의 기록 |
 | 5 | 힐포트: 레벨별 업그레이드 가능 여부와 금액 비율 함수 `MVW_HillFort` |
 | 4 | 종족의 친숙지형: json `native_terrain`, `random_map_terrain`, 함수 `MVW_NativeTerrain` |
 | 3 | 동맹의 서식지: 고용 메시지에도 유닛 그림, 고용 가능/구경만 함수 `MVW_RecruitAllyDwelling` |

@@ -5,7 +5,7 @@ ZVSE2
 ; !?PI runs once, when a NEW game starts. It does not run for a loaded game or after F12.
 
 ; Example 0 (on): on the first day of a new game, show whether all parts of the plugin are connected.
-;   Expected: version 5, parts 2047 of 2047. MvWorldErm.log (next to the game's exe) tells which part is missing and why.
+;   Expected: version 6, parts 2047 of 2047. MvWorldErm.log (next to the game's exe) tells which part is missing and why.
 !?FU(OnEveryDay);
 !!FU&-1000:E;
 !!VRy1:Sc;

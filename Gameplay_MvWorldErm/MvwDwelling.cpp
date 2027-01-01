@@ -38,9 +38,15 @@ INT32 CreatureCount()
     return IntAt(0x4A1657); // WoG's number of creatures, the operand other plugins read it from
 }
 
+// 1..8, 0 = there is no such creature
+INT32 LevelOf(INT32 creature)
+{
+    return creature >= 0 && creature < CreatureCount() ? P_CreatureInformation[creature].level + 1 : 0;
+}
+
 bool IsLevel1(INT32 creature)
 {
-    return creature >= 0 && creature < CreatureCount() && P_CreatureInformation[creature].level == 0;
+    return LevelOf(creature) == 1;
 }
 
 std::vector<INT32> Level1Creatures(const H3Generator &dwelling)
@@ -201,18 +207,30 @@ class RecruitQuestion : public H3Dlg
     DWORD nextFrame;
 };
 
-// ERM's !!OB:M turns the messages of an object off. WoG checks it at the start of normalDialog (0x4F6C0A calls its
-// function), so the game's own window has to be asked then. The variable is found in that function.
-bool MessagesTurnedOff()
+// ERM's !!OB:M turns the messages of an object off. WoG checks it at the start of normalDialog (0x4F6C0A calls
+// Check4MessageEnable), so the game's own window has to be asked then. The address of WoG's variable M_MDisabled stands
+// in the part of that function which is written in assembler, so its bytes do not depend on the compiler:
+//     mov eax,[M_MDisabledNext]; mov [M_MDisabled],eax; popa
+// Returns 0 if it is not there.
+UINT MessageSwitch()
 {
     constexpr UINT CHECK_CALL = 0x4F6C0A;
+    constexpr UINT SEARCH = 0x60;
     if (ByteAt(CHECK_CALL) != 0xE8)
-        return false;
-    const UINT check = CHECK_CALL + 5 + UINT(IntAt(CHECK_CALL + 1));
-    for (UINT at = check; at < check + 0x40; ++at)
-        if (ByteAt(at) == 0x83 && ByteAt(at + 1) == 0x3D && ByteAt(at + 6) == 0) // cmp dword ptr [variable], 0
-            return IntAt(IntAt(at + 2)) != 0;
-    return false;
+        return 0;
+    UINT check = CHECK_CALL + 5 + UINT(IntAt(CHECK_CALL + 1));
+    if (ByteAt(check) == 0xE9)
+        check += 5 + UINT(IntAt(check + 1));
+    for (UINT at = check; at < check + SEARCH; ++at)
+        if (ByteAt(at) == 0xA1 && ByteAt(at + 5) == 0xA3 && (ByteAt(at + 10) == 0x61 || ByteAt(at + 10) == 0x66))
+            return UINT(IntAt(at + 6));
+    return 0;
+}
+
+bool MessagesTurnedOff()
+{
+    const UINT variable = MessageSwitch();
+    return variable && IntAt(variable) != 0;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -249,9 +267,21 @@ void __stdcall Dwelling_Question(HiHook *hook, LPCSTR text, INT32 type, INT32 x,
         ally = now.dwelling->ownerID >= 0 && now.dwelling->ownerID != player;
     }
 
-    const bool network = IntAt(0x69959C) != 0; // the game's window also listens to the network
     bool asked = false;
-    if (freeLevel1 && !creatures.empty() && type == MESSAGE_OK_CANCEL && !network && !MessagesTurnedOff())
+    LPCSTR reason = nullptr; // why the game's own window comes
+    if (!now.dwelling || !now.hero)
+        reason = "the dwelling was not found";
+    else if (creatures.empty())
+        reason = "it has no creatures of level 1";
+    else if (!freeLevel1)
+        reason = "level 1 is paid (MVW_FreeLevel1Dwelling is 0)";
+    else if (type != MESSAGE_OK_CANCEL)
+        reason = "the message has other buttons";
+    else if (IntAt(0x69959C)) // the game's window also listens to the network
+        reason = "network game";
+    else if (MessagesTurnedOff())
+        reason = "messages are turned off (!!OB:M)";
+    else
     {
         const std::string copy = text; // the text lies in the game's common buffer
         const RecruitQuestion::Size size = RecruitQuestion::Measure(copy.c_str(), INT32(creatures.size()));
@@ -266,7 +296,18 @@ void __stdcall Dwelling_Question(HiHook *hook, LPCSTR text, INT32 type, INT32 x,
             P_WindowManager->resultItemID = accepted ? ANSWER_YES : ANSWER_NO;
             asked = true;
         }
+        else
+            reason = "the text is too long";
     }
+    static INT32 logged = 0; // enough to see what happens, without filling the disk
+    if (++logged > 200)
+        reason = nullptr;
+    else if (now.dwelling)
+        Log("Dwelling type %d at %d/%d/%d, creature %d (level %d): %s", now.dwelling->type, now.dwelling->x,
+            now.dwelling->y, now.dwelling->z, now.dwelling->creatureTypes[0], LevelOf(now.dwelling->creatureTypes[0]),
+            asked ? "picture window" : reason);
+    else
+        Log("Dwelling question: %s", reason);
     if (!asked)
         FASTCALL_12(VOID, hook->GetDefaultFunc(), text, type, x, y, picture1, sub1, picture2, sub2, special, timeout,
                     picture3, sub3);
@@ -406,6 +447,7 @@ void InstallDwellingHooks(PatcherInstance *pi)
              !pi->WriteHiHook(QUESTION, CALL_, EXTENDED_, FASTCALL_, reinterpret_cast<void *>(Dwelling_Question)))
         hookBits &= ~HOOK_DWELLING;
     InstallHook(pi, SIGNATURES[1], THISCALL_, reinterpret_cast<void *>(AI_DwellingOffer));
+    Log("    creatures: %d, message switch of WoG: 0x%X", CreatureCount(), MessageSwitch());
 }
 
 void RegisterDwelling()
