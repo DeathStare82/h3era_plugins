@@ -601,7 +601,8 @@ _LHF_(HookBookList)
     const UINT32 bookFlags = At<UINT32>(book, 0x74); // page: 1 battle spells, 2 adventure spells
     const INT32 land = At<INT32>(book, 0x6C);
     // A spell whose effect a script makes is only offered when that script is there (else the mana would be spent
-    // for nothing).
+    // for nothing), unless the JSON says "in_book": "1" itself: then the modder's script takes the spell another way
+    // (the Multiverse mod: its BG0 trigger takes the "cast at once" action of spells 81+ and casts them itself).
     const bool battleScript = ErmFunctionExists("MVS_OnBattleCast");
     const bool mapScript = ErmFunctionExists("MVS_OnAdventureCast");
     void *list = reinterpret_cast<void *>(c->ebp - 0x44);
@@ -617,9 +618,16 @@ _LHF_(HookBookList)
         const INT32 inBook = json ? json->inBook : -1;
         if (inBook == 0 || (inBook < 0 && spell >= FIRST_JSON_SPELL))
             continue;
-        if (use == 1 && !mapScript)
-            continue;
-        if (use == 0 && !battleScript)
+        if (inBook == 2)
+        {
+            // Only to look at: not in the battle book, and on the adventure map only on the page where the game
+            // does not cast it (a battle spell there gets the game's "only in combat").
+            if (use == 0 || (use == 1 && (At<UINT32>(raw, SP_FLAGS) & 2)))
+                continue;
+        }
+        else if (use == 1 && !mapScript && (At<UINT32>(raw, SP_FLAGS) & 2))
+            continue; // an adventure map spell with no script to cast it (battle-only ones get "only in combat")
+        else if (use == 0 && !battleScript && inBook != 1)
         {
             const INT32 mastery = THISCALL_3(INT32, SPELL_MASTERY, hero, spell, land);
             if (PlanCast(spell, mastery, false).apply == APPLY_ERM)

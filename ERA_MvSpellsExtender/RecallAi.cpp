@@ -354,16 +354,21 @@ void PlanArtifacts(H3Hero *caster, const H3Hero *hero, Gain &gain)
 }
 
 // The game's Scholar rule (0x4A25B0): both need a spell book, the higher Scholar level of the two counts, and each
-// learner gets spells up to level min(his Wisdom, that Scholar level) + 2 that the other one knows (spells 0..69).
+// learner gets spells up to level min(his Wisdom, that Scholar level) + 2 that the other one knows (spells 0..69;
+// MapObjects.cpp does the same for spells 70+ with pictures, so they count too).
 INT32 LearnableLevels(const H3Hero *learner, const H3Hero *teacher, INT32 scholar)
 {
     INT32 limit = learner->secSkill[SKILL_WISDOM] + 2;
     if (scholar + 2 < limit)
         limit = scholar + 2;
     INT32 levels = 0;
-    for (INT32 spell = 0; spell < HERO_SPELL_BYTES; ++spell)
+    for (INT32 spell = 0; spell < TableSize() && spell < MAX_SPELLS; ++spell)
     {
-        if (!teacher->learnedSpells[spell] || learner->learnedSpells[spell])
+        if (spell >= HERO_SPELL_BYTES && !(hookBits & HOOK_SCHOLAR))
+            break;
+        if (spell >= HERO_SPELL_BYTES && !HasGraphics(spell))
+            continue;
+        if (!HeroLearned(teacher, spell) || HeroLearned(learner, spell))
             continue;
         const INT32 level = SpellLevel(spell);
         if (level <= limit && level >= settings.spellMinLevel)

@@ -34,6 +34,7 @@ static _ERH_(OnAfterWog)
     mvs::InstallHeroHooks(_PI);
     mvs::InstallGuildHooks(_PI);
     mvs::InstallCastHooks(_PI);
+    mvs::InstallMapObjectHooks(_PI);
     mvs::LoadRecallSettings();
     mvs::InstallRecallHooks(_PI);
     mvs::Log("Hooks on: %u (all = %u)", mvs::hookBits, UINT(mvs::HOOK_ALL));
@@ -52,6 +53,7 @@ static _ERH_(OnAfterReloadLanguageData)
 static _ERH_(OnGameLeave)
 {
     mvs::ResetHeroSpells();
+    mvs::ResetShrineSpells();
 }
 
 static _ERH_(OnSavegameWrite)

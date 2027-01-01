@@ -9,7 +9,12 @@
 //   skills. Learning spell 70+ through the game would overwrite other hero data, so this plugin keeps spells 70+
 //   in its own table (saved in the savegame) and stops the game from writing past the 70 bytes.
 //
-// - Version 3: computer players cast the mod's Recall (spell 4) by themselves (RecallAi.cpp).
+// - Version 4: shrines (Magic Incantation / Gesture / Thought) can get spells 70+, the Scholar object and the
+//   Scholar skill at hero meetings teach them too (MapObjects.cpp). The adventure map book also lists battle-only
+//   spells 70+ (the game says "only in combat" there), so a script that casts them from the battle book is enough.
+//
+// - Version 3: computer players cast the mod's Recall (spell 4) by themselves (RecallAi.cpp). ERM !!HE#:M works for
+//   spells 70+ too, and "in_book": "2" shows learned spells in the book without casting them from there.
 //
 // - Version 2: the JSON can also change spells 0..80 (only the keys that are written), and every spell can get its
 //   own way of casting (cast_where / cast_target / cast_mode / radius / cast_by_erm, see CastControl.cpp). Spells
@@ -23,7 +28,7 @@
 
 namespace mvs
 {
-constexpr INT32 PLUGIN_VERSION = 3;
+constexpr INT32 PLUGIN_VERSION = 4;
 
 constexpr INT32 HERO_SPELL_BYTES = 70; // H3Hero::learnedSpells[70] / availableSpell[70]
 constexpr INT32 FIRST_JSON_SPELL = 81; // the JSON may define whole new spells from 81 to (table size - 1)
@@ -65,7 +70,10 @@ enum HookBits : UINT
     HOOK_CAST = 256,   // battle: the spell's effect (area / all targets / ERM)
     HOOK_MAP = 512,    // adventure map: spells 70+ (and cast_by_erm) go to ERM
     HOOK_RECALL_VISIT = 1024, // computer players: Recall is also decided after an object visit
-    HOOK_ALL = 2047,
+    HOOK_ERM_HERO = 2048,     // ERM !!HE#:M also reads and sets spells 70+
+    HOOK_SHRINE = 4096,       // shrines can get spells 70+ (and know who learned them)
+    HOOK_SCHOLAR = 8192,      // the Scholar object and the Scholar skill at hero meetings also teach spells 70+
+    HOOK_ALL = 16383,
 };
 
 // cast_* keys. 0 (or -1, or no key) always means "as the game does it".
@@ -127,8 +135,11 @@ struct JsonSpell
     INT32 castMode = MODE_NATIVE;
     INT32 radius[4] = {-1, -1, -1, -1}; // by mastery (none, basic, advanced, expert); -1 = as the game does it
     bool castByErm = false;             // the effect is made by !?FU(MVS_OnBattleCast) / !?FU(MVS_OnAdventureCast)
-    INT32 inBook = -1;                  // spells 70+ in the game's spell book: 1 yes, 0 no, -1 default (70..80 yes,
-                                        // 81+ no: a new spell is offered only when its script is ready)
+    INT32 inBook = -1;                  // spells 70+ in the game's spell book: 1 yes, 0 no, 2 only to look at (not
+                                        // in the battle book, not cast from the book: a script casts it another
+                                        // way), -1 default (70..80 yes, 81+ no)
+    INT32 shrine = -1;                  // spells 70+ at shrines: 1 yes, 0 no, -1 default (yes when guild_chance
+                                        // has a value above 0)
 
     bool HasRadius() const
     {
@@ -203,6 +214,10 @@ void RegisterHeroFunctions();
 
 // MageGuild.cpp
 void InstallGuildHooks(PatcherInstance *pi);
+
+// MapObjects.cpp: shrines, the Scholar object and the Scholar skill at hero meetings with spells 70+
+void ResetShrineSpells();
+void InstallMapObjectHooks(PatcherInstance *pi);
 
 // RecallAi.cpp: computer players cast Recall (spell 4 of the Multiverse mod), "mv_spells_recall_ai" in the JSON
 void LoadRecallSettings();

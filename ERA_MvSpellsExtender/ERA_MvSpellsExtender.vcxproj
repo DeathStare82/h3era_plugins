@@ -30,6 +30,7 @@
     <ClCompile Include="MageGuild.cpp" />
     <ClCompile Include="CastControl.cpp" />
     <ClCompile Include="RecallAi.cpp" />
+    <ClCompile Include="MapObjects.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />
