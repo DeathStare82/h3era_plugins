@@ -7,7 +7,7 @@
 
 namespace mvw
 {
-constexpr INT32 PLUGIN_VERSION = 6;
+constexpr INT32 PLUGIN_VERSION = 7;
 
 // Addresses of the game's exe (SoD 3.2 layout, the one H3API uses). The functions come from homm3-decomp (GOG
 // Complete 4.0), where game.obj sits 0x340 and events.obj 0x390 higher, tradpost.obj 0x400 and philai.obj 0x4E0
@@ -41,6 +41,7 @@ constexpr UINT MARKETPLACE = 0x5EA3E0;        // doMarketplace(): its window can
 constexpr UINT AI_BUY_ARTIFACTS = 0x525EC0;   // buyArtifacts(hero, town), fastcall: a computer hero in a town
 constexpr UINT DWELLING_VISIT = 0x4A1520;     // advManager::doEventCreatureGenerator(hero, cell, position, human)
 constexpr UINT AI_DWELLING_OFFER = 0x42CB70;  // type_AI_creature_purchaser(player, dwelling), thiscall constructor
+constexpr UINT MESSAGE_WINDOW = 0x4F6C00;       // normalDialog(text, type, ...), fastcall
 constexpr UINT OBJECT_VISIT = 0x4A8160;         // advManager::dispatchEvent(hero, cell, position, human), thiscall
 constexpr UINT HILL_FORT_PRICES = 0x4E7F70;     // THillFortWindow::recalculate(draw dimmed buttons), thiscall
 constexpr UINT HILL_FORT_UPGRADE = 0x4E85C0;    // THillFortWindow::upgradeSlot(slot, show message), thiscall

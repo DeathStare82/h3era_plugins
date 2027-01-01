@@ -9,10 +9,15 @@
 //   * Computer players: type_AI_creature_purchaser marks the level 1 creatures of a dwelling as free. They never go to
 //     an ally's dwelling (philai.cpp valueOfGenerator), so nothing has to be changed there.
 //
+//   * HD mod skips the question of all dwellings but those of level 1. For that it puts a jump over the call of
+//     normalDialog at 0x4A18FF, so nothing else can be hooked there. Its jump ends in normalDialog as well, and that is
+//     where the question is caught here.
+//
 // Free (the game's way): the question is asked in a window of the same look with the battle picture of the creature,
 // drawn like in the recruit window; right-clicking it opens the creature's information window.
-// Paid (MVW_FreeLevel1Dwelling 0): the question stays as it is and the recruit window opens, as for all other levels.
-// Allies (MVW_RecruitAllyDwelling 1): after "yes" the dwelling counts as the visitor's own until the visit ends.
+// Paid (MVW_FreeLevel1Dwelling 0): as for all other levels. That is the game's question and then the recruit window, or
+// with HD mod the recruit window at once.
+// Allies (MVW_RecruitAllyDwelling 1): the dwelling counts as the visitor's own during the visit.
 #include "MvwCore.h"
 #include <algorithm>
 #include <vector>
@@ -63,7 +68,9 @@ struct Visit
 {
     H3Hero *hero = nullptr;
     H3Generator *dwelling = nullptr;
-    INT32 ally = -1; // the real owner while an ally's dwelling counts as the visitor's
+    INT32 ally = -1;      // the real owner while an ally's dwelling counts as the visitor's
+    bool guarded = false; // at the start: then the first messages are about the guards
+    bool asked = false;   // the question has come
 } visit;
 
 H3Generator *DwellingAt(H3Position position)
@@ -236,6 +243,35 @@ bool MessagesTurnedOff()
 // ------------------------------------------------------------------------------------------------
 // Hooks
 // ------------------------------------------------------------------------------------------------
+bool Guarded(const H3Generator &dwelling)
+{
+    for (INT32 i = 0; i < 7; ++i)
+        if (dwelling.defenders.type[i] >= 0 && dwelling.defenders.count[i] > 0)
+            return true;
+    return false;
+}
+
+INT32 ActivePlayer()
+{
+    return IntAt(0x69CCF4);
+}
+
+// The dwelling of another player in the visitor's team (game::onSameTeam).
+bool IsAllys(const H3Generator &dwelling)
+{
+    const INT32 owner = dwelling.ownerID;
+    const INT32 player = ActivePlayer();
+    if (owner < 0 || owner > 7 || player < 0 || player > 7 || owner == player)
+        return false;
+    return Game()->mapInfo.playerTeam[owner] == Game()->mapInfo.playerTeam[player];
+}
+
+// HD mod's jump over the call of the question, see above.
+bool QuestionsSkipped()
+{
+    return ByteAt(0x4A18FF) != 0xE8;
+}
+
 void __stdcall Dwelling_Visit(HiHook *hook, H3AdventureManager *manager, H3Hero *hero, H3MapItem *cell, UINT32 position,
                               INT32 human)
 {
@@ -245,6 +281,18 @@ void __stdcall Dwelling_Visit(HiHook *hook, H3AdventureManager *manager, H3Hero 
     {
         visit.hero = hero;
         visit.dwelling = DwellingAt(H3Position(position));
+        if (visit.dwelling)
+        {
+            visit.guarded = Guarded(*visit.dwelling);
+            if (recruitFromAllies && IsAllys(*visit.dwelling))
+            {
+                // Given back below. No map is drawn until then, so its flag keeps the colour.
+                visit.ally = visit.dwelling->ownerID;
+                visit.dwelling->ownerID = INT8(ActivePlayer());
+            }
+        }
+        else
+            Log("Dwelling question: the dwelling was not found");
     }
     THISCALL_5(VOID, hook->GetDefaultFunc(), manager, hero, cell, position, human);
     if (visit.ally >= 0)
@@ -253,34 +301,46 @@ void __stdcall Dwelling_Visit(HiHook *hook, H3AdventureManager *manager, H3Hero 
     visit = outer;
 }
 
-// The question itself: the second of the three messages of doEventCreatureGenerator.
-void __stdcall Dwelling_Question(HiHook *hook, LPCSTR text, INT32 type, INT32 x, INT32 y, INT32 picture1, INT32 sub1,
-                                 INT32 picture2, INT32 sub2, INT32 special, INT32 timeout, INT32 picture3, INT32 sub3)
+// doEventCreatureGenerator has three messages: fight the guards?, recruit?, and what has joined. Only the first two have
+// OK and Cancel. The second one is written in the game's common buffer.
+bool IsRecruitQuestion(LPCSTR text, INT32 type, INT32 picture)
 {
-    const Visit now = visit;
-    const INT32 player = IntAt(0x69CCF4);
-    std::vector<INT32> creatures;
-    bool ally = false; // everybody else's dwelling has just become the visitor's
-    if (now.dwelling && now.hero)
+    if (!visit.dwelling || !visit.hero || visit.asked || type != MESSAGE_OK_CANCEL || picture != -1)
+        return false;
+    return !visit.guarded || (text == reinterpret_cast<LPCSTR>(adr::TEXT_BUFFER) && !Guarded(*visit.dwelling));
+}
+
+// normalDialog, every message window of the game
+void __stdcall Message_Window(HiHook *hook, LPCSTR text, INT32 type, INT32 x, INT32 y, INT32 picture1, INT32 sub1,
+                              INT32 picture2, INT32 sub2, INT32 special, INT32 timeout, INT32 picture3, INT32 sub3)
+{
+    if (!IsRecruitQuestion(text, type, picture1))
     {
-        creatures = Level1Creatures(*now.dwelling);
-        ally = now.dwelling->ownerID >= 0 && now.dwelling->ownerID != player;
+        FASTCALL_12(VOID, hook->GetDefaultFunc(), text, type, x, y, picture1, sub1, picture2, sub2, special, timeout,
+                    picture3, sub3);
+        return;
     }
+    visit.asked = true;
+    H3Generator &dwelling = *visit.dwelling;
+    H3Hero *const hero = visit.hero;
+    const std::vector<INT32> creatures = Level1Creatures(dwelling);
+    const bool paid = !freeLevel1 && !creatures.empty();
 
     bool asked = false;
     LPCSTR reason = nullptr; // why the game's own window comes
-    if (!now.dwelling || !now.hero)
-        reason = "the dwelling was not found";
-    else if (creatures.empty())
+    if (creatures.empty())
         reason = "it has no creatures of level 1";
-    else if (!freeLevel1)
-        reason = "level 1 is paid (MVW_FreeLevel1Dwelling is 0)";
-    else if (type != MESSAGE_OK_CANCEL)
-        reason = "the message has other buttons";
-    else if (IntAt(0x69959C)) // the game's window also listens to the network
-        reason = "network game";
     else if (MessagesTurnedOff())
         reason = "messages are turned off (!!OB:M)";
+    else if (paid && QuestionsSkipped())
+    {
+        P_WindowManager->resultItemID = ANSWER_YES; // like HD mod for the other levels
+        asked = true;
+    }
+    else if (paid)
+        reason = "level 1 is paid (MVW_FreeLevel1Dwelling is 0)";
+    else if (IntAt(0x69959C)) // the game's window also listens to the network
+        reason = "network game";
     else
     {
         const std::string copy = text; // the text lies in the game's common buffer
@@ -300,35 +360,24 @@ void __stdcall Dwelling_Question(HiHook *hook, LPCSTR text, INT32 type, INT32 x,
             reason = "the text is too long";
     }
     static INT32 logged = 0; // enough to see what happens, without filling the disk
-    if (++logged > 200)
-        reason = nullptr;
-    else if (now.dwelling)
-        Log("Dwelling type %d at %d/%d/%d, creature %d (level %d): %s", now.dwelling->type, now.dwelling->x,
-            now.dwelling->y, now.dwelling->z, now.dwelling->creatureTypes[0], LevelOf(now.dwelling->creatureTypes[0]),
-            asked ? "picture window" : reason);
-    else
-        Log("Dwelling question: %s", reason);
+    if (++logged <= 200)
+        Log("Dwelling type %d at %d/%d/%d, creature %d (level %d): %s", dwelling.subtype, dwelling.x, dwelling.y,
+            dwelling.z, dwelling.creatureTypes[0], LevelOf(dwelling.creatureTypes[0]),
+            !asked  ? reason
+            : paid  ? "recruit window at once"
+                    : "picture window");
     if (!asked)
         FASTCALL_12(VOID, hook->GetDefaultFunc(), text, type, x, y, picture1, sub1, picture2, sub2, special, timeout,
                     picture3, sub3);
 
-    if (!now.dwelling || !now.hero || P_WindowManager->resultItemID == ANSWER_NO)
-        return;
-    if (ally && !recruitFromAllies)
-        return; // the game shows the recruit window with its buttons off
-    if (!freeLevel1 && !creatures.empty())
+    // Paid: straight to the recruit window with everything the dwelling has. "No" then ends the visit before the game
+    // gives the level 1 creatures away. In an ally's dwelling the game itself shows the recruit window, with its
+    // buttons off.
+    if (paid && P_WindowManager->resultItemID != ANSWER_NO && dwelling.ownerID == ActivePlayer())
     {
-        // Paid: straight to the recruit window with everything the dwelling has. "No" then ends the visit before the
-        // game gives the level 1 creatures away.
-        H3RecruitMgr recruit(now.hero->army, *now.dwelling);
+        H3RecruitMgr recruit(hero->army, dwelling);
         recruit.Run();
         P_WindowManager->resultItemID = ANSWER_NO;
-    }
-    else if (ally)
-    {
-        // The game goes on as in the visitor's own dwelling. Dwelling_Visit gives it back; no map is drawn until then.
-        visit.ally = now.dwelling->ownerID;
-        now.dwelling->ownerID = INT8(player);
     }
 }
 
@@ -359,18 +408,14 @@ AIPurchaser *__stdcall AI_DwellingOffer(HiHook *hook, AIPurchaser *purchaser, IN
     return result;
 }
 
-constexpr UINT QUESTION_OFFSET = 0x3DF; // the call of normalDialog that asks
-
 const Signature SIGNATURES[] = {
     {HOOK_DWELLING,
      "dwelling",
      fn::DWELLING_VISIT,
-     {{0x7E, adr::MAIN},
-      {0x13F, adr::CREATURES},
-      {0x1D7, adr::WINDOW_MANAGER},
-      {QUESTION_OFFSET - 4, adr::TEXT_BUFFER},
-      {QUESTION_OFFSET + 7, adr::WINDOW_MANAGER}},
+     {{0x7E, adr::MAIN}, {0x13F, adr::CREATURES}, {0x3DB, adr::TEXT_BUFFER}},
      {}},
+    // push ebp; mov ebp,esp; push -1; push (handler)
+    {HOOK_DWELLING, "dwelling", fn::MESSAGE_WINDOW, {{0, 0x6AEC8B55}, {2, 0x68FF6AEC}}, {}},
     {HOOK_AI_DWELLING, "ai_dwelling", fn::AI_DWELLING_OFFER, {{0x79, adr::CREATURES}}, {}},
 };
 
@@ -440,14 +485,12 @@ void ResetDwelling()
 void InstallDwellingHooks(PatcherInstance *pi)
 {
     Log("Dwellings:");
-    constexpr UINT QUESTION = fn::DWELLING_VISIT + QUESTION_OFFSET;
-    if (ByteAt(QUESTION) != 0xE8)
-        Log("  %-18s NOT connected: no call at 0x%06X (%s)", "dwelling", QUESTION, CodeBytes(QUESTION, 5).c_str());
-    else if (InstallHook(pi, SIGNATURES[0], THISCALL_, reinterpret_cast<void *>(Dwelling_Visit)) &&
-             !pi->WriteHiHook(QUESTION, CALL_, EXTENDED_, FASTCALL_, reinterpret_cast<void *>(Dwelling_Question)))
-        hookBits &= ~HOOK_DWELLING;
-    InstallHook(pi, SIGNATURES[1], THISCALL_, reinterpret_cast<void *>(AI_DwellingOffer));
-    Log("    creatures: %d, message switch of WoG: 0x%X", CreatureCount(), MessageSwitch());
+    if (InstallHook(pi, SIGNATURES[0], THISCALL_, reinterpret_cast<void *>(Dwelling_Visit)) &&
+        !InstallHook(pi, SIGNATURES[1], FASTCALL_, reinterpret_cast<void *>(Message_Window)))
+        hookBits &= ~HOOK_DWELLING; // only together
+    InstallHook(pi, SIGNATURES[2], THISCALL_, reinterpret_cast<void *>(AI_DwellingOffer));
+    Log("    creatures: %d, message switch of WoG: 0x%X, question at 0x4A18FF: %s", CreatureCount(), MessageSwitch(),
+        QuestionsSkipped() ? "changed by another mod (HD mod skips it for levels 2 to 7)" : "the game's own");
 }
 
 void RegisterDwelling()
