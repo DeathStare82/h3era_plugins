@@ -617,14 +617,14 @@ bool Think(H3Hero *caster, bool humanToo, const char *when)
     const std::string playerKey = PlayerKey(owner, day);
     if (Assoc(playerKey) >= settings.perPlayerDay)
         return false;
-    INT32 near = 0;
+    INT32 companions = 0; // (not "near": windows.h defines near and far as empty words)
     for (INT32 i = 0; i < player.numberHeroes && i < 8; ++i)
     {
         const H3Hero *other = HeroById(player.heroIDs[i]);
         if (other && other != caster && other->owner == owner && Distance(caster, other) <= NEARBY)
-            ++near;
+            ++companions;
     }
-    if (settings.nearbyHeroes > 0 && near >= settings.nearbyHeroes)
+    if (settings.nearbyHeroes > 0 && companions >= settings.nearbyHeroes)
         return false;
 
     // 5. the script's own rules: daily count, mana
