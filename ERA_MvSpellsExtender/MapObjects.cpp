@@ -8,6 +8,7 @@
 //   - Visiting a shrine (0x4A5280), a Scholar with a spell (0x4A4A30), and the computer's value of such a visit
 //     (0x529DB0) read H3Hero::learnedSpells[spell] directly ("the hero knows it already"). For spell 70+ that byte
 //     is another hero field, so those three reads go to this plugin.
+//   - Pandora's boxes and events (0x4A01xx) and Seer's huts (0x5742xx) read the same byte for the spells they give.
 //   - Two heroes meeting (0x4A25B0): the Scholar skill ("Training" in the mod) lets each learn the other's spells
 //     up to level min(his Wisdom, the higher Scholar) + 2, for spells 0..69 only. This plugin does the same for
 //     spells 70+ right after the game's loop, and puts them in the game's list so its window shows them.
@@ -23,6 +24,8 @@ constexpr UINT SHRINE_PICK = 0x4C9260;        // thiscall(H3Main, level mask) ->
 constexpr UINT SHRINE_KNOWN = 0x4A5364;       // shrine visit: mov al,[esi+edi+3EAh] (esi spell, edi hero)
 constexpr UINT SCHOLAR_KNOWN = 0x4A4A59;      // Scholar visit: mov al,[edi+ebx+3EAh] (edi spell, ebx hero)
 constexpr UINT AI_LEARN_KNOWN = 0x529DD3;     // computer's value of a spell to learn: mov al,[esi+edi+3EAh]
+constexpr UINT REWARD_KNOWN = 0x4A021A;       // Pandora's box / event spells: mov al,[ecx+edi+3EAh] (ecx spell)
+constexpr UINT SEER_KNOWN = 0x574237;         // Seer's hut reward spell: mov al,[esi+edi+3EAh] (esi spell)
 constexpr UINT EXCHANGE_LOOP_END = 0x4A274D;  // hero meeting, Scholar part: after the loop over spells 0..69
 constexpr UINT HAS_ARTIFACT = 0x4D9460;       // thiscall(hero, artifact) -> BOOL8 (0 = the spell book)
 constexpr UINT VECTOR_INT_INSERT = 0x51B3A0;  // vector<int>::insert(pos, const int &), thiscall, ret 8
@@ -164,6 +167,26 @@ _LHF_(HookAiLearnKnown)
     return NO_EXEC_DEFAULT;
 }
 
+_LHF_(HookRewardKnown)
+{
+    const INT32 spell = c->ecx;
+    if (spell >= 0 && spell < HERO_SPELL_BYTES)
+        return EXEC_DEFAULT;
+    SetAl(c, KnowsForObject(reinterpret_cast<H3Hero *>(c->edi), spell));
+    c->return_address = REWARD_KNOWN + 7;
+    return NO_EXEC_DEFAULT;
+}
+
+_LHF_(HookSeerKnown)
+{
+    const INT32 spell = c->esi;
+    if (spell >= 0 && spell < HERO_SPELL_BYTES)
+        return EXEC_DEFAULT;
+    SetAl(c, KnowsForObject(reinterpret_cast<H3Hero *>(c->edi), spell));
+    c->return_address = SEER_KNOWN + 7;
+    return NO_EXEC_DEFAULT;
+}
+
 bool HasSpellBook(H3Hero *hero)
 {
     return THISCALL_2(BOOL8, HAS_ARTIFACT, hero, 0) != 0;
@@ -242,5 +265,12 @@ void InstallMapObjectHooks(PatcherInstance *pi)
         hookBits |= HOOK_SCHOLAR;
     else
         Log("  Scholar hooks skipped: 0x4A4A59 / 0x4A274D are not the expected code - meetings exchange 0..69 only");
+
+    // Pandora's boxes / events (0x4A01xx) and Seer's huts (0x5742xx): "the hero knows it already" for spells 70+
+    if (CodeMatches(REWARD_KNOWN, "8A 84 39 EA 03 00 00") && CodeMatches(SEER_KNOWN, "8A 84 3E EA 03 00 00") &&
+        pi->WriteLoHook(REWARD_KNOWN, HookRewardKnown) && pi->WriteLoHook(SEER_KNOWN, HookSeerKnown))
+        hookBits |= HOOK_REWARDS;
+    else
+        Log("  Pandora / event / Seer's hut hooks skipped: 0x4A021A / 0x574237 are not the expected code");
 }
 } // namespace mvs

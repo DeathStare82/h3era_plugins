@@ -24,6 +24,8 @@ namespace
 // Game code (h3era.exe)
 // ----------------------------------------------------------------------------------------------------------------
 constexpr UINT BOOK_LIST_END = 0x59CDC5;    // list builder 0x59CCA0, right after its loop over spells 0..69
+constexpr UINT BOOK_DAMAGE_LINE = 0x59BFBE; // book description 0x59BDA0: mov eax,[esi+0Ch] / test ah,2 (damage spell)
+constexpr UINT BOOK_DAMAGE_SKIP = 0x59C084; // ... past the game's damage line (from the table's power/effect)
 constexpr UINT VECTOR_INSERT = 0x54D4E0;    // vector<12-byte entry>::insert(pos, count, const entry &), thiscall
 constexpr UINT SELECT_SWITCH = 0x59EFD4;    // initiateSpell: lea eax,[ebx-0Ah] / cmp eax,3Bh (switch on spell)
 constexpr UINT SELECT_AIM_ANY = 0x59F2AB;   // its Fireball arm: action, then the aiming loop (any valid hex)
@@ -589,6 +591,18 @@ struct PendingCast
     CastPlan plan;
 } pending;
 
+// Book description (0x59BDA0, [ebp+0Ch] = spell): the game adds "X damage" for damage spells from the table's
+// power/effect. "book_damage": "0" leaves it out (the Multiverse mod writes its own numbers for spells 81+).
+_LHF_(HookBookDamageLine)
+{
+    const INT32 spell = *reinterpret_cast<const INT32 *>(c->ebp + 0xC);
+    const JsonSpell *json = FindJsonSpell(spell);
+    if (!json || json->bookDamage != 0)
+        return EXEC_DEFAULT;
+    c->return_address = BOOK_DAMAGE_SKIP;
+    return NO_EXEC_DEFAULT;
+}
+
 // Spell book: spells 70+ that the hero can use, after the game's 0..69.
 _LHF_(HookBookList)
 {
@@ -999,6 +1013,16 @@ void InstallCastHooks(PatcherInstance *pi)
         hookBits |= HOOK_MAP;
     else
         Log("  adventure map cast hook skipped");
+}
+
+void InstallBookTextHook(PatcherInstance *pi)
+{
+    // Another plugin (Interface_SpellsDescription) hooks 0x59BFB3 just before: it writes its own line and jumps past
+    // the game's one, or goes on to here. Both work together.
+    if (CodeMatches(BOOK_DAMAGE_LINE, "8B 46 0C F6 C4 02") && pi->WriteLoHook(BOOK_DAMAGE_LINE, HookBookDamageLine))
+        hookBits |= HOOK_BOOK_TEXT;
+    else
+        Log("  book damage line hook skipped: \"book_damage\" has no effect");
 }
 
 void RegisterCastFunctions()

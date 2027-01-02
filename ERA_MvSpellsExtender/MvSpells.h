@@ -9,6 +9,9 @@
 //   skills. Learning spell 70+ through the game would overwrite other hero data, so this plugin keeps spells 70+
 //   in its own table (saved in the savegame) and stops the game from writing past the 70 bytes.
 //
+// - Version 5: "book_damage": "0" removes the game's damage line at the end of a spell's book description (the
+//   Multiverse mod writes its own numbers). Pandora's boxes, events and Seer's huts also know who learned spells 70+.
+//
 // - Version 4: shrines (Magic Incantation / Gesture / Thought) can get spells 70+, the Scholar object and the
 //   Scholar skill at hero meetings teach them too (MapObjects.cpp). The adventure map book also lists battle-only
 //   spells 70+ (the game says "only in combat" there), so a script that casts them from the battle book is enough.
@@ -28,7 +31,7 @@
 
 namespace mvs
 {
-constexpr INT32 PLUGIN_VERSION = 4;
+constexpr INT32 PLUGIN_VERSION = 5;
 
 constexpr INT32 HERO_SPELL_BYTES = 70; // H3Hero::learnedSpells[70] / availableSpell[70]
 constexpr INT32 FIRST_JSON_SPELL = 81; // the JSON may define whole new spells from 81 to (table size - 1)
@@ -73,7 +76,9 @@ enum HookBits : UINT
     HOOK_ERM_HERO = 2048,     // ERM !!HE#:M also reads and sets spells 70+
     HOOK_SHRINE = 4096,       // shrines can get spells 70+ (and know who learned them)
     HOOK_SCHOLAR = 8192,      // the Scholar object and the Scholar skill at hero meetings also teach spells 70+
-    HOOK_ALL = 16383,
+    HOOK_BOOK_TEXT = 16384,   // "book_damage": the game's damage line in the book description can be removed
+    HOOK_REWARDS = 32768,     // Pandora's boxes, events and Seer's huts know who learned spells 70+
+    HOOK_ALL = 65535,
 };
 
 // cast_* keys. 0 (or -1, or no key) always means "as the game does it".
@@ -140,6 +145,8 @@ struct JsonSpell
                                         // way), -1 default (70..80 yes, 81+ no)
     INT32 shrine = -1;                  // spells 70+ at shrines: 1 yes, 0 no, -1 default (yes when guild_chance
                                         // has a value above 0)
+    INT32 bookDamage = -1;              // the game's "damage" line at the end of the book description (damage
+                                        // spells): 0 removed, 1 or -1 as the game does it
 
     bool HasRadius() const
     {
@@ -201,6 +208,7 @@ void InstallSpellDataHooks(PatcherInstance *pi);
 CastPlan PlanCast(INT32 spell, INT32 mastery, bool creatureCaster);
 void InstallCastHooks(PatcherInstance *pi);
 void RegisterCastFunctions();
+void InstallBookTextHook(PatcherInstance *pi); // "book_damage" (CastControl.cpp)
 
 // HeroSpells.cpp
 H3Hero *HeroById(INT32 heroId);

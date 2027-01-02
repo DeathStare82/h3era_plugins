@@ -260,6 +260,11 @@ bool ReadSpell(INT32 id, JsonSpell &spell)
         any = true;
         spell.shrine = value == 1 ? 1 : value == 0 ? 0 : -1;
     }
+    if (ReadNumber(id, "book_damage", value))
+    {
+        any = true;
+        spell.bookDamage = value == 0 ? 0 : value == 1 ? 1 : -1;
+    }
 
     // H3Spell::type (-1 enemy, 0 any, 1 own): from cast_target, else from the old key "target" (-1/0/1).
     static const INT32 TYPE_OF_TARGET[4] = {0, -1, 1, 0};
@@ -412,10 +417,10 @@ void LoadJson()
     Log("JSON: %d entries (table size %d)", INT32(spells.size()), size);
     for (const JsonSpell &s : spells)
         Log("  %3d %s level %d school %d flags 0x%X/0x%X mana %d/%d/%d/%d guild %s | where %d target %d mode %d "
-            "radius %d/%d/%d/%d erm %d book %d shrine %d",
+            "radius %d/%d/%d/%d erm %d book %d shrine %d book_damage %d",
             s.id, s.full ? "new " : "edit", s.level, s.school, s.flags, s.full ? 0xFFFFFFFFu : s.flagsSet, s.mana[0],
             s.mana[1], s.mana[2], s.mana[3], s.hasGuild ? "yes" : "no", s.castWhere, s.castTarget, s.castMode,
-            s.radius[0], s.radius[1], s.radius[2], s.radius[3], s.castByErm ? 1 : 0, s.inBook, s.shrine);
+            s.radius[0], s.radius[1], s.radius[2], s.radius[3], s.castByErm ? 1 : 0, s.inBook, s.shrine, s.bookDamage);
     if (graphicsChecked)
     {
         graphicsChecked = false; // log the frame check again for the new list
