@@ -12,8 +12,15 @@
 // them with its own code; the game plugin does the rest there. Numbers above 127 are left out: the editor reads those
 // bytes with a sign (128 would come back as -128).
 // Hero spells, town guild spells and the map's allowed spells are 70-bit fields in the map file: no room for 81+.
+//
+// v6.1: the plugin needs nothing from eramap.dll. v6 called Eramap::ConnectEra and read the JSON through it; with the
+// editor runtime of this ERA that failed, DllMain returned FALSE and the editor stopped ("Failed to load plugin DLL").
+// Now the JSON file is read directly (Lang\mv_spells.json, through ERA's mod folders), the setup runs inside an
+// exception guard, and the DLL always loads: at worst it does nothing and says why in EraEditor_MvSpells.log.
 #include "framework.h"
+#include "..\headers\json.hpp"
 #include <cstdarg>
+#include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -113,14 +120,136 @@ void Log(const char *format, ...)
 }
 
 // ----------------------------------------------------------------------------------------------------------------
-// JSON (the game plugin's keys: mv_spells.<number>.<key>, every value a string such as "1")
+// JSON: the game plugin's file Lang\mv_spells.json, {"mv_spells": {"85": {"name": "...", "level": "3", ...}}}.
+// Read straight from the file (UTF-8), texts turned into the Windows code page the editor shows (Korean: 949).
 // ----------------------------------------------------------------------------------------------------------------
+nlohmann::json spellsJson;     // the "mv_spells" object
+std::deque<std::string> texts; // every text handed to the editor stays here (the table keeps pointers)
+std::string jsonPath;
+
+std::string ExeFolder()
+{
+    char path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    if (!n || n >= MAX_PATH)
+        return std::string();
+    char *slash = std::strrchr(path, '\\');
+    if (slash)
+        slash[1] = 0;
+    return path;
+}
+
+bool ReadWholeFile(const std::string &path, std::string &out)
+{
+    FILE *file = std::fopen(path.c_str(), "rb");
+    if (!file)
+        return false;
+    out.clear();
+    char buffer[16384];
+    size_t n;
+    while ((n = std::fread(buffer, 1, sizeof(buffer), file)) > 0)
+        out.append(buffer, n);
+    std::fclose(file);
+    return true;
+}
+
+// Lang\mv_spells.json as the game sees it (ERA shows the mods' folders in the game folder), else the mods' own
+// folders: the order of Mods\list.txt first, then any mod.
+std::vector<std::string> JsonCandidates()
+{
+    const std::string root = ExeFolder();
+    std::vector<std::string> paths;
+    paths.push_back(root + "Lang\\mv_spells.json");
+    std::string list;
+    if (ReadWholeFile(root + "Mods\\list.txt", list))
+    {
+        size_t start = 0;
+        while (start < list.size())
+        {
+            size_t end = list.find_first_of("\r\n", start);
+            if (end == std::string::npos)
+                end = list.size();
+            std::string name = list.substr(start, end - start);
+            while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
+                name.pop_back();
+            if (!name.empty())
+                paths.push_back(root + "Mods\\" + name + "\\Lang\\mv_spells.json");
+            start = end + 1;
+        }
+    }
+    WIN32_FIND_DATAA found = {};
+    const HANDLE search = FindFirstFileA((root + "Mods\\*").c_str(), &found);
+    if (search != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && found.cFileName[0] != '.')
+                paths.push_back(root + "Mods\\" + found.cFileName + "\\Lang\\mv_spells.json");
+        } while (FindNextFileA(search, &found));
+        FindClose(search);
+    }
+    return paths;
+}
+
+bool LoadJson()
+{
+    spellsJson = nlohmann::json();
+    jsonPath.clear();
+    for (const std::string &path : JsonCandidates())
+    {
+        std::string text;
+        if (!ReadWholeFile(path, text))
+            continue;
+        nlohmann::json root = nlohmann::json::parse(text, nullptr, false, true);
+        if (root.is_discarded())
+        {
+            Log("%s: not valid JSON, skipped", path.c_str());
+            continue;
+        }
+        if (!root.is_object() || !root.contains("mv_spells") || !root["mv_spells"].is_object())
+            continue;
+        spellsJson = root["mv_spells"];
+        jsonPath = path;
+        Log("JSON: %s", path.c_str());
+        return true;
+    }
+    Log("JSON: Lang\\mv_spells.json not found (no spell 81+ added)");
+    return false;
+}
+
+const char *Keep(const std::string &utf8)
+{
+    std::string text = utf8;
+    const int wide = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), int(utf8.size()), nullptr, 0);
+    if (wide > 0)
+    {
+        std::wstring w(size_t(wide), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), int(utf8.size()), &w[0], wide);
+        const int n = WideCharToMultiByte(CP_ACP, 0, w.c_str(), wide, nullptr, 0, nullptr, nullptr);
+        if (n > 0)
+        {
+            text.assign(size_t(n), '\0');
+            WideCharToMultiByte(CP_ACP, 0, w.c_str(), wide, &text[0], n, nullptr, nullptr);
+        }
+    }
+    texts.push_back(text);
+    return texts.back().c_str();
+}
+
 const char *ReadText(INT32 id, const char *field)
 {
-    const std::string key = "mv_spells." + std::to_string(id) + "." + field;
-    bool found = false;
-    const char *text = EraJS::read(key.c_str(), found);
-    return found && text ? text : nullptr;
+    const std::string key = std::to_string(id);
+    if (!spellsJson.is_object() || !spellsJson.contains(key))
+        return nullptr;
+    const nlohmann::json &spell = spellsJson[key];
+    if (!spell.is_object() || !spell.contains(field))
+        return nullptr;
+    const nlohmann::json &value = spell[field];
+    if (value.is_string())
+        return Keep(value.get<std::string>());
+    if (value.is_number_integer())
+        return Keep(std::to_string(value.get<long long>()));
+    return nullptr;
 }
 
 bool ReadInt(INT32 id, const char *field, INT32 &value)
@@ -236,6 +365,7 @@ bool FillExtra(INT32 id)
 // the bigger table: the editor's 81 entries, then 81..127 from the JSON; every text pointer is at least ""
 void BuildTable()
 {
+    LoadJson();
     extras.clear();
     std::memset(table, 0, sizeof(table));
     std::memcpy(table, reinterpret_cast<const void *>(SPELL_TABLE_STATIC), NATIVE_COUNT * SPELL_SIZE);
@@ -407,12 +537,6 @@ _LHF_(HookScrollList)
     return EXEC_DEFAULT;
 }
 
-void __stdcall OnAfterReloadLanguageData(Eramap::TEvent *)
-{
-    if (tableReady)
-        BuildTable(); // names and levels from the new JSON (the editor's own 81 entries stay as they are)
-}
-
 bool CodeMatches(UINT address, const char *hexBytes)
 {
     const BYTE *code = reinterpret_cast<const BYTE *>(address);
@@ -433,6 +557,13 @@ bool CodeMatches(UINT address, const char *hexBytes)
 
 void Install()
 {
+    globalPatcher = GetPatcher();
+    _PI = globalPatcher ? globalPatcher->CreateInstance(INSTANCE_NAME) : nullptr;
+    if (!_PI)
+    {
+        Log("patcher_x86.dll not found: nothing changed");
+        return;
+    }
     // The one editor build this plugin knows (the pointer and the code at each place are checked).
     if (*reinterpret_cast<const UINT *>(SPELL_TABLE_PTR) != SPELL_TABLE_STATIC ||
         !CodeMatches(LOAD_SPTRAITS, "57 68 E8 38 59 00") || !CodeMatches(SELECT_CTOR, "B8 21 EB 51 00") ||
@@ -450,35 +581,36 @@ void Install()
     _PI->WriteLoHook(SEER_LIST_END, HookSeerList);
     _PI->WriteLoHook(SHRINE_LIST_END, HookShrineList);
     _PI->WriteLoHook(SCROLL_LIST_END, HookScrollList);
-    Eramap::RegisterHandler(OnAfterReloadLanguageData, "OnAfterReloadLanguageData");
     // The table is normally built when the editor reads sptraits.txt, just after the plugins are loaded.
     EnsureTable();
     Log("hooks on (spell scroll, shrine, Pandora's box / event, seer's hut)");
+}
+
+// Any failure while setting up is written to the log; the DLL itself always loads (the editor stops otherwise).
+void SafeInstall()
+{
+    __try
+    {
+        Install();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        Log("setup stopped by an error 0x%08X: nothing more changed", UINT(GetExceptionCode()));
+    }
 }
 } // namespace
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
 {
     static bool initialized = false;
-    switch (ul_reason_for_call)
+    if (ul_reason_for_call == DLL_PROCESS_ATTACH && !initialized)
     {
-    case DLL_PROCESS_ATTACH:
-        if (!initialized)
-        {
-            // ERA also looks into this folder from the game: stay inert there.
-            if (!Eramap::IsMapEditor())
-                return TRUE;
-            if (!Eramap::ConnectEra(hModule, INSTANCE_NAME))
-                return FALSE;
-            initialized = true;
-            globalPatcher = GetPatcher();
-            _PI = globalPatcher->CreateInstance(INSTANCE_NAME);
-            Install();
-        }
-    case DLL_THREAD_ATTACH:
-    case DLL_THREAD_DETACH:
-    case DLL_PROCESS_DETACH:
-        break;
+        // ERA also looks into this folder from the game: stay inert there (the check only reads the exe header).
+        if (!Eramap::IsMapEditor())
+            return TRUE;
+        initialized = true;
+        Log("EraEditor_MvSpells v6.1 loaded");
+        SafeInstall();
     }
     return TRUE;
 }
