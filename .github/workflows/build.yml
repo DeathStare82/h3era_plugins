@@ -279,11 +279,19 @@ jobs:
         shell: cmd
         run: msbuild ERA_MvSpellsExtender\ERA_MvSpellsExtender.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\mv_spells_extender\ /v:minimal
 
+      # 맵 에디터 플러그인(EraEditor_MvSpells): mv_spells_extender 묶음의 EraEditor 폴더에 같이 들어감
+      - name: Build EraEditor_MvSpells (x86 Release, map editor)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: msbuild EraEditor_MvSpells\EraEditor_MvSpells.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:OutDir=%GITHUB_WORKSPACE%\out\mv_spells_editor\ /v:minimal
+
       - name: Package MvSpellsExtender (mod folder layout)
         if: ${{ !cancelled() }}
         shell: cmd
         run: |
           mkdir "%GITHUB_WORKSPACE%\package\mv_spells_extender\eraplugins"
+          mkdir "%GITHUB_WORKSPACE%\package\mv_spells_extender\EraEditor"
+          for %%f in ("%GITHUB_WORKSPACE%\out\mv_spells_editor\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_spells_extender\EraEditor\"
           mkdir "%GITHUB_WORKSPACE%\package\mv_spells_extender\Lang"
           mkdir "%GITHUB_WORKSPACE%\package\mv_spells_extender\Data"
           for %%f in ("%GITHUB_WORKSPACE%\out\mv_spells_extender\*.era" "%GITHUB_WORKSPACE%\out\mv_spells_extender\*.dll") do copy /y "%%f" "%GITHUB_WORKSPACE%\package\mv_spells_extender\eraplugins\"
