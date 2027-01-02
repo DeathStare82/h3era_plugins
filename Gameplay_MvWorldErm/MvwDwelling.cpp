@@ -251,11 +251,6 @@ bool Guarded(const H3Generator &dwelling)
     return false;
 }
 
-INT32 ActivePlayer()
-{
-    return IntAt(0x69CCF4);
-}
-
 // The dwelling of another player in the visitor's team (game::onSameTeam).
 bool IsAllys(const H3Generator &dwelling)
 {

@@ -24,6 +24,12 @@ void InstallHooksOnce()
     mvw::InstallMarketHooks(_PI);
     mvw::InstallDwellingHooks(_PI);
     mvw::InstallHillFortHooks(_PI);
+    mvw::InstallSkills();
+    mvw::InstallWisdomHooks(_PI);
+    mvw::InstallEventHooks(_PI);
+    mvw::InstallBattleHooks(_PI);
+    mvw::InstallObjectHooks(_PI);
+    mvw::InstallManaHooks(_PI);
     mvw::Log("Connected parts: %u (all = %u)", mvw::hookBits, UINT(mvw::HOOK_ALL));
 }
 
@@ -50,16 +56,26 @@ static _ERH_(OnBeforeErmInstructions)
     mvw::ResetDwelling();
     mvw::ResetTerrain();
     mvw::ResetHillFort();
+    mvw::ResetSkills();
+    mvw::ResetWisdom();
+    mvw::ResetEvents();
+    mvw::ResetBattle();
+    mvw::ResetObjects();
+    mvw::ResetMana();
 }
 
 static _ERH_(OnBeforeLoadGame)
 {
     InstallHooksOnce();
+    mvw::ResetEvents();
+    mvw::ResetBattle();
 }
 
 static _ERH_(OnGameEnter)
 {
     InstallHooksOnce(); // normally done already
+    if (!(mvw::hookBits & mvw::HOOK_BATTLE)) // else with the first message of the map, after all scripts
+        mvw::StartObjects();
 }
 
 static _ERH_(OnGameLeave)
@@ -68,6 +84,12 @@ static _ERH_(OnGameLeave)
     mvw::ResetDwelling();
     mvw::ResetTerrain();
     mvw::ResetHillFort();
+    mvw::ResetSkills();
+    mvw::ResetWisdom();
+    mvw::ResetEvents();
+    mvw::ResetBattle();
+    mvw::ResetObjects();
+    mvw::ResetMana();
 }
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
@@ -91,6 +113,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         mvw::RegisterDwelling();
         mvw::RegisterTerrain();
         mvw::RegisterHillFort();
+        mvw::RegisterSkills();
+        mvw::RegisterWisdom();
+        mvw::RegisterObjects();
+        mvw::RegisterBattle();
+        mvw::RegisterMana();
     }
     return TRUE;
 }

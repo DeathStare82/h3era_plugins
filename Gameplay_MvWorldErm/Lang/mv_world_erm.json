@@ -1,7 +1,14 @@
 {
   "mv_world_erm": {
     "text": {
-      "hill_fort_level": "이 힐포트에서는 이 레벨의 유닛을 업그레이드할 수 없습니다."
+      "hill_fort_level": "이 힐포트에서는 이 레벨의 유닛을 업그레이드할 수 없습니다.",
+      "mana_well_done": "{마법의 우물}\n\n마법의 우물을 마신 {hero}(은)는 주문점수가 최대치의 {percent}%까지 회복되었습니다.",
+      "mana_well_enough": "{마법의 우물}\n\n{hero}(은)는 이미 충분한 주문점수를 보유하고 있어서 마법의 우물을 마셔도 효과가 없습니다.",
+      "mana_well_used": "{마법의 우물}\n\n{hero}(은)는 이미 마법의 우물을 마셨습니다. 지금은 더 마셔도 효과가 없습니다.",
+      "mana_spring_done": "{마법의 샘물}\n\n{hero}(이)가 마법의 샘물을 마시자 강력한 마법의 기운이 작동하여 주문점수가 최대치의 {percent}%까지 증가하였습니다.",
+      "mana_spring_enough": "{마법의 샘물}\n\n{hero}(은)는 마법의 샘물을 발견했으나 이미 충분한 주문점수를 보유하고 있어서 샘물을 마셔도 아무 일도 일어나지 않았습니다.",
+      "mana_spring_empty": "{마법의 샘물}\n\n샘물이 말라 있습니다. 지금은 효과가 없습니다.",
+      "mana_vortex_done": "{마법의 우물}\n\n마법의 우물은 {hero}의 주문점수를 최대치의 {percent}%까지 회복시켜 주었습니다."
     },
     "native_terrain": {
       "castle": "-1",
@@ -36,7 +43,18 @@
       "random_map_terrain": "1",
       "random_map_dwellings": "1",
       "hill_fort": "1",
-      "ai_hill_fort": "1"
+      "ai_hill_fort": "1",
+      "skill_values": "1",
+      "learn_without_wisdom": "1",
+      "ai_learn_without_wisdom": "1",
+      "hero_step": "1",
+      "object_visit": "1",
+      "boat": "1",
+      "town_screen": "1",
+      "start_battle": "1",
+      "refugee_camps": "1",
+      "mana": "1",
+      "ai_mana": "1"
     },
     "error": {
       "no_map": "아직 맵이 열리지 않았습니다. !?PI 나 그 뒤의 트리거에서 부르세요.",
@@ -54,7 +72,36 @@
       "creature_level": "레벨은 1~8이고, -1은 모든 레벨입니다.",
       "one_level": "확인은 레벨 하나씩 해야 합니다.",
       "percent": "금액 비율은 0~10000 이고, -1은 원작 값입니다.",
-      "hill_fort_values": "P서브타입/레벨/가능 여부/금액 비율 순서로 쓰세요."
+      "hill_fort_values": "P서브타입/레벨/가능 여부/금액 비율 순서로 쓰세요.",
+      "skill": "이차기술 번호는 0~27 입니다.",
+      "skill_without_value": "이 기술에는 정할 수 있는 수치가 없습니다. (지혜 7번은 MVW_LearnWithoutWisdom)",
+      "skill_none": "이 기술은 배우지 않았을 때의 수치를 정할 수 없습니다.",
+      "skill_range": "수치가 범위를 벗어났습니다. 기술별 범위는 설명서 11장의 표에 있고, -1은 원래 값입니다.",
+      "skill_values": "P기술/초급/중급/고급/안 배움 순서로 쓰세요.",
+      "skill_level": "수준은 0(안 배움)~3(고급) 입니다.",
+      "skill_level_values": "P기술/수준/수치 순서로 쓰세요.",
+      "no_active_hero": "선택된 영웅이 없습니다.",
+      "place": "맵 밖의 좌표입니다.",
+      "object_type": "타운(98), 영웅(34), 배(8)는 만들거나 바꿀 수 없습니다. 타입은 0~255 입니다.",
+      "z_variable": "z변수 번호는 1~1000 입니다. (1 = z1)",
+      "no_camp": "이 좌표에 피난민 캠프가 없습니다. 캠프의 입구(노란 칸) 좌표를 넣으세요.",
+      "creature": "유닛 번호가 잘못되었습니다.",
+      "camp_number": "수량은 0~32000 입니다.",
+      "camp_weight": "나오는 정도는 -1~1000 입니다. (0 = 안 나옴, 1 = 보통, -1 = 기본값)",
+      "camp_percent": "성장률에 대한 비율은 1~10000 입니다.",
+      "camp_week": "매주의 변화는 0(그대로), 1(새 유닛), 2(다시 채움) 입니다.",
+      "item_value": "이 오브젝트에는 그런 값이 없습니다. 설명서 14-5의 표를 보세요.",
+      "item_object": "이 함수가 모르는 오브젝트입니다. 설명서 14-5의 표를 보세요.",
+      "visited_object": "이 오브젝트는 어떤 영웅이 효과를 받았는지 기억하지 않습니다.",
+      "tent": "색 번호와 플레이어 번호는 0~7 입니다.",
+      "battle_hero": "이 영웅은 맵에 없습니다.",
+      "creature_number": "유닛 수는 1~1000000 입니다.",
+      "mana_kind": "종류는 1(우물), 2(샘물), 3(마을의 밤), 4(마나 소용돌이), 5(마법사의 우물 아티팩트), 6(3과 5를 함께) 입니다.",
+      "mana_percent": "비율은 0~1000 이고, -1은 기본값입니다.",
+      "mana_times": "횟수는 0(제한 없음)~1000 입니다.",
+      "mana_who": "세는 기준은 1(영웅마다), 2(오브젝트마다) 입니다.",
+      "mana_bonus": "0~100 입니다.",
+      "mana_place": "이 좌표에 마법의 우물이나 마법의 샘물이 없습니다."
     }
   }
 }

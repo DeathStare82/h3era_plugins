@@ -147,11 +147,33 @@ INT32 AskErm(const char *command)
 }
 } // namespace
 
-bool IsQuestion(INT32 parameter)
+namespace
+{
+constexpr INT32 WRITTEN_ASK = 0, WRITTEN_D = 2;
+
+INT32 HowWritten(INT32 parameter)
 {
     char command[32];
     sprintf(command, "FU:S%d/?y1;", int(parameter));
-    return AskErm(command) == 0;
+    return AskErm(command);
+}
+} // namespace
+
+bool IsQuestion(INT32 parameter)
+{
+    return HowWritten(parameter) == WRITTEN_ASK;
+}
+
+bool Given(INT32 parameter, INT32 now, INT32 &value)
+{
+    value = now;
+    if (parameter > ParameterCount())
+        return false;
+    const INT32 written = HowWritten(parameter);
+    if (written == WRITTEN_ASK)
+        return false;
+    value = written == WRITTEN_D ? now + Era::x[parameter] : Era::x[parameter];
+    return true;
 }
 
 // !!FU:A?(result)
@@ -176,7 +198,9 @@ bool ErmFunctionExists(const char *name)
     return ErmFunctionId(name) > 0;
 }
 
-bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount)
+namespace
+{
+bool Fire(const char *name, const INT32 *args, INT32 argCount, INT32 *answers)
 {
     if (!Era::FireErmEvent || !Era::GetArgXVars || !Era::GetRetXVars)
         return false;
@@ -200,10 +224,47 @@ bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount)
         arguments[i] = args[i];
     std::memcpy(returned, arguments, sizeof(savedReturned));
     Era::FireErmEvent(functionId);
+    if (answers)
+        std::memcpy(answers, returned, sizeof(savedReturned));
     std::memcpy(arguments, savedArguments, sizeof(savedArguments));
     std::memcpy(returned, savedReturned, sizeof(savedReturned));
     std::memcpy(&Era::x[1], savedX, sizeof(savedX));
     return true;
+}
+} // namespace
+
+bool CallErmFunction(const char *name, const INT32 *args, INT32 argCount)
+{
+    return Fire(name, args, argCount, nullptr);
+}
+
+bool AskErmFunction(const char *name, INT32 (&args)[16])
+{
+    return Fire(name, args, 16, args);
+}
+
+char *ErmZ(INT32 index)
+{
+    constexpr UINT LOCAL_Z = 0xA46D28; // z-1..z-10 of the ERM function that runs (as Combat_MvBattleErm reads them)
+    if (index >= 1 && index <= 1000)
+        return Era::z[index];
+    if (index <= -1 && index >= -10)
+        return reinterpret_cast<char *>(LOCAL_Z + (-index - 1) * sizeof(Era::TErmZVar));
+    return nullptr;
+}
+
+std::string Text(const char *key, const char *english)
+{
+    bool found = false;
+    const char *translated = EraJS::read((std::string("mv_world_erm.text.") + key).c_str(), found);
+    return found && translated ? translated : english;
+}
+
+void Replace(std::string &text, const char *what, const std::string &with)
+{
+    const size_t length = std::strlen(what);
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + with.size()))
+        text.replace(at, length, with);
 }
 
 H3Main *Game()
@@ -216,5 +277,33 @@ INT32 Today()
 {
     const H3Main *game = *reinterpret_cast<H3Main **>(adr::MAIN);
     return game ? INT32(game->date.CurrentDay()) + 1 : 1; // H3API counts from 0
+}
+
+H3Hero *HeroByNumber(INT32 number)
+{
+    H3Main *game = Game();
+    return game && number >= 0 && number < HEROES ? game->GetHero(number) : nullptr;
+}
+
+H3Hero *ActiveHero()
+{
+    const H3Player *player = *reinterpret_cast<H3Player **>(adr::CURRENT_PLAYER);
+    return player ? HeroByNumber(player->currentHero) : nullptr;
+}
+
+INT32 ActivePlayer()
+{
+    return *reinterpret_cast<INT32 *>(adr::CURRENT_PLAYER_ID);
+}
+
+bool IsHumanPlayer(INT32 player)
+{
+    H3Main *game = Game();
+    return game && player >= 0 && player < 8 && game->IsHuman(player);
+}
+
+bool FirstDayOfWeek()
+{
+    return (Today() - 1) % 7 == 0;
 }
 } // namespace mvw

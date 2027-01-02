@@ -5,7 +5,7 @@ ZVSE2
 ; !?PI runs once, when a NEW game starts. It does not run for a loaded game or after F12.
 
 ; Example 0 (on): on the first day of a new game, show whether all parts of the plugin are connected.
-;   Expected: version 7, parts 2047 of 2047. MvWorldErm.log (next to the game's exe) tells which part is missing and why.
+;   Expected: version 8, parts 4194303 of 4194303. MvWorldErm.log (next to the game's exe) tells which part is missing and why.
 !?FU(OnEveryDay);
 !!FU&-1000:E;
 !!VRy1:Sc;
@@ -90,3 +90,108 @@ ZVSE2
 *?PI;
 *!FU(MVW_HillFort):P0/2/?y1/?y2;
 *!IF:M^Level 2: upgrades %y1, price %y2 percent^;
+
+; Example 13 (off): secondary skills. P(skill)/(basic)/(advanced)/(expert)/(without the skill), ? asks, -1 = original.
+;   2 Logistics +5/10/15% movement, 12 Necromancy 5/10/15%, 13 Estates 250/500/750 gold, 3 Scouting radius 6/7/8 (5).
+*?PI;
+*!FU(MVW_SecSkill):P2/5/10/15;
+*!FU(MVW_SecSkill):P12/5/10/15;
+*!FU(MVW_SecSkill):P13/250/500/750;
+*!FU(MVW_SecSkill):P3/6/7/8/5;
+
+; Example 14 (off): on the first day, show the values of Logistics and of Necromancy.
+*?FU(OnEveryDay);
+*!FU&-1000:E;
+*!VRy1:Sc;
+*!FU&y1<>1:E;
+*!FU(MVW_SecSkill):P2/?y2/?y3/?y4;
+*!FU(MVW_SecSkill):P12/?y5/?y6/?y7;
+*!IF:M^Logistics %y2 / %y3 / %y4, Necromancy %y5 / %y6 / %y7^;
+
+; Example 15 (off): heroes learn spells of every level without Wisdom.
+*?PI;
+*!FU(MVW_LearnWithoutWisdom):P1;
+
+; Example 16 (off): on the first day, show whether Example 15 is in force.
+*?FU(OnEveryDay);
+*!FU&-1000:E;
+*!VRy1:Sc;
+*!FU&y1<>1:E;
+*!FU(MVW_LearnWithoutWisdom):P?y2;
+*!IF:M^Learning without Wisdom: %y2^;
+
+; ---------------- Triggers. They are functions of the script: write only the ones you need.
+
+; Example 17 (off): right after every step of a hero of the human player: where he is, and 10 movement back.
+;   x1 hero, x2 x3 x4 place, x5 x6 x7 place before, x8 movement (may be set), x9 movement before the step, x10 player,
+;   x11 computer 1/0, x12 x13 type and subtype of the object here (0 = none), x14 in a boat 1/0, x15 direction 0..7
+*?FU(MVW_OnHeroStep);
+*!FU&x11=1:E;
+*!VRx8:+10;
+*!IF:L^Hero %x1 went from %x5/%x6 to %x2/%x3, movement %x9 -> %x8, object %x12/%x13^;
+
+; Example 18 (off): every object a hero visits, whatever its type. x11 = 1 would keep it from doing anything.
+;   x1 hero, x2 x3 x4 place, x5 type, x6 subtype, x7 contents, x8 player, x9 computer 1/0, x10 movement (may be set),
+;   x11 1 = does nothing (may be set), x12 type under the other hero when x5 = 34
+*?FU(MVW_OnObjectVisit);
+*!FU&x9=1:E;
+*!FU(MVW_ObjectName):Px2/x3/x4/1;
+*!IF:L^Visit: %z1, type %x5, subtype %x6, hero %x1^;
+
+; Example 19 (off): the same after the visit. x8 = -1 when the hero is gone.
+*?FU(MVW_OnObjectVisited);
+*!FU&x9=1:E;
+*!IF:L^After the visit of type %x5: movement %x10, player %x8^;
+
+; Example 20 (off): going aboard and ashore costs only a third of the movement instead of all of it.
+;   x1 hero, x2 movement before the last step, x3 movement now (may be set), x4 movement of a whole day now, x5 player,
+;   x6 computer 1/0, x7 x8 x9 place, x10 movement after the step, before the boat took it
+*?FU(MVW_OnBoardBoat);
+*!VRx3:Sx10*2:3;
+*?FU(MVW_OnLandShore);
+*!VRx3:Sx10*2:3;
+
+; Example 21 (off): the town screen stands there. x15 = 1 draws it again when the script has changed something in it.
+;   x1 town, x2 type, x3 player, x4 visiting hero, x5 garrison hero, x6 1 from the map / 2 from another town, x7 x8 x9
+;   place, x10 mage guild 0..5, x11 hall 1..4, x12 fort 0..3, x13 tavern 1/0, x14 built today 1/0
+*?FU(MVW_OnTownScreen);
+*!IF:M^Town %x1 (type %x2): hero %x4, garrison %x5, mage guild %x10, hall %x11, fort %x12^;
+
+; ---------------- Objects, camps, battles, mana
+
+; Example 22 (off): key P on the map: what is really under the selected hero.
+*?FU(OnKeyPressed_AdvMap)&x1=80;
+*!FU(MVW_Object):P-1/0/0/?y4/?y5/?y6/?y7;
+*!FU(MVW_ObjectName):P-1/0/0/1;
+*!IF:M^Object under the hero: %z1, type %y4, subtype %y5, hero %y6, contents %y7^;
+
+; Example 23 (off): only Enchanters (136) and Sharpshooters (137) come to Refugee Camps, Enchanters twice as often.
+*?PI;
+*!FU(MVW_CampUnit):P-1/0;
+*!FU(MVW_CampUnit):P136/2;
+*!FU(MVW_CampUnit):P137/1;
+
+; Example 24 (off): the camp a hero visits always holds at least 20 creatures.
+*?OB78;
+*!FU(MVW_Camp):Pv998/v999/v1000/?y1/?y2;
+*!FU(MVW_Camp)&y2<20:Pv998/v999/v1000/d/20;
+
+; Example 25 (off): key B on the map: the selected hero fights 30 Peasants (139). Works with a window open, too.
+;   Lines after MVW_Battle run BEFORE the battle. What has to follow it goes into MVW_OnBattleOver.
+*?FU(OnKeyPressed_AdvMap)&x1=66;
+*!FU(MVW_Battle):P-1/139/30/7;
+*?FU(MVW_OnBattleOver)&x3=7;
+*!IF:M^Battle over: hero %x1, won %x2, creatures left %x4^;
+
+; Example 26 (off): mana. Kinds: 1 Magic Well, 2 Magic Spring, 3 a night in a town with a mage guild, 4 Mana Vortex,
+;   5 a night with the Wizard's Well, 6 a night with both. Percent without Mysticism / basic / advanced / expert.
+*?PI;
+*!FU(MVW_Mana):P1/60/75/90/100;
+*!FU(MVW_Mana):P4/50/60/70/80;
+*!FU(MVW_ManaTimes):P1/3/1/1;
+*!FU(MVW_ManaTimes):P2/2/0/2;
+
+; Example 27 (off): key N on the map: what a Magic Well would give the selected hero.
+*?FU(OnKeyPressed_AdvMap)&x1=78;
+*!FU(MVW_ManaInfo):P1/-1/?y1/?y2/?y3/?y4/?y5/?y6;
+*!IF:M^Mana %y1, a well gives up to %y2 of %y3, helps now %y4, used this week %y5, today %y6^;

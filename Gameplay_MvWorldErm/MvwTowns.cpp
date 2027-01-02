@@ -32,6 +32,12 @@ INT32 ScreenTown()
     return manager ? TownNumber(manager->town) : -1;
 }
 
+bool IsBuilt(const H3Town *town, INT32 building, bool orReplaced)
+{
+    constexpr UINT HAS_BUILDING = 0x4305A0; // town::hasBuilding(building, count replaced ones too): a byte
+    return (THISCALL_3(INT32, HAS_BUILDING, town, building, orReplaced ? 1 : 0) & 0xFF) != 0;
+}
+
 namespace
 {
 constexpr INT32 BUILDING_ARTIFACT_MERCHANTS = 17; // Tower, Dungeon and Conflux only

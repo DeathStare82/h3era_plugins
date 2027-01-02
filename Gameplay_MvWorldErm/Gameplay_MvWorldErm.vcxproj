@@ -31,6 +31,12 @@
     <ClCompile Include="MvwDwelling.cpp" />
     <ClCompile Include="MvwTerrain.cpp" />
     <ClCompile Include="MvwHillFort.cpp" />
+    <ClCompile Include="MvwSkills.cpp" />
+    <ClCompile Include="MvwWisdom.cpp" />
+    <ClCompile Include="MvwEvents.cpp" />
+    <ClCompile Include="MvwBattle.cpp" />
+    <ClCompile Include="MvwObjects.cpp" />
+    <ClCompile Include="MvwMana.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README_KO.md" />
