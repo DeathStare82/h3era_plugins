@@ -26,6 +26,8 @@ namespace
 constexpr UINT BOOK_LIST_END = 0x59CDC5;    // list builder 0x59CCA0, right after its loop over spells 0..69
 constexpr UINT BOOK_DAMAGE_LINE = 0x59BFBE; // book description 0x59BDA0: mov eax,[esi+0Ch] / test ah,2 (damage spell)
 constexpr UINT BOOK_DAMAGE_SKIP = 0x59C084; // ... past the game's damage line (from the table's power/effect)
+constexpr UINT BOOK_DESCRIPTION = 0x59BDA0; // thiscall(book, H3String *out, spell, hero, BOOL8 compact) -> out, ret 10h
+constexpr UINT STRING_ASSIGN = 0x404180;    // thiscall(H3String *, const char *, length): the game's string assign
 constexpr UINT VECTOR_INSERT = 0x54D4E0;    // vector<12-byte entry>::insert(pos, count, const entry &), thiscall
 constexpr UINT SELECT_SWITCH = 0x59EFD4;    // initiateSpell: lea eax,[ebx-0Ah] / cmp eax,3Bh (switch on spell)
 constexpr UINT SELECT_AIM_ANY = 0x59F2AB;   // its Fireball arm: action, then the aiming loop (any valid hex)
@@ -74,7 +76,7 @@ constexpr UINT CM_ACTION_HEX = 0x44;
 constexpr UINT CM_LAND = 0x53C0; // specialTerrain, the "land" the game gives the mastery function
 // H3Spell (0x88 bytes)
 constexpr UINT SP_TYPE = 0x00, SP_ANIMATION = 0x08, SP_FLAGS = 0x0C, SP_NAME = 0x10, SP_SCHOOL = 0x1C;
-constexpr UINT SP_POWER = 0x30, SP_EFFECT = 0x34;
+constexpr UINT SP_POWER = 0x30, SP_EFFECT = 0x34, SP_DESCRIPTION = 0x78; // description: char *[4] by mastery
 constexpr UINT FLAG_SINGLE = 0x10, FLAG_SHOOTER = 0x20, FLAG_MASS_AT_EXPERT = 0x40, FLAG_LOCATION = 0x80;
 
 constexpr INT32 COLUMNS = 17;
@@ -603,6 +605,49 @@ _LHF_(HookBookDamageLine)
     return NO_EXEC_DEFAULT;
 }
 
+// Safety net behind HookBookDamageLine (v6). The whole description function: when it is done, the text of a
+// "book_damage": "0" spell is cut back to the spell's own description (the text !!SS:D set). So no line stays
+// after it, whoever added it: the game itself (when the hook above could not go in, e.g. another patch changed
+// those bytes) or another plugin that writes its own damage line and jumps past the game's one.
+// The popup for a spell the mouse is only over (compact = 1) is left alone.
+H3String *__stdcall HookBookDescription(HiHook *hook, void *book, H3String *out, INT32 spell, H3Hero *hero,
+                                        INT32 compact)
+{
+    H3String *result = THISCALL_5(H3String *, hook->GetDefaultFunc(), book, out, spell, hero, compact);
+    if (!out || !hero || (compact & 0xFF) || spell < 0 || spell >= TableSize())
+        return result;
+    const JsonSpell *json = FindJsonSpell(spell);
+    if (!json || json->bookDamage != 0)
+        return result;
+    const char *text = out->String();
+    const UINT length = out->Length();
+    if (!text || !length)
+        return result;
+    BYTE *raw = SpellRaw(spell);
+    UINT keep = 0; // the longest of the four descriptions (by mastery) the text starts with
+    for (UINT m = 0; m < 4; ++m)
+    {
+        const char *description = At<const char *>(raw, SP_DESCRIPTION + m * 4);
+        if (!description)
+            continue;
+        const UINT n = UINT(std::strlen(description));
+        if (n > keep && n <= length && std::strncmp(text, description, n) == 0)
+            keep = n;
+    }
+    if (!keep || keep >= length)
+        return result;
+    static bool logged[MAX_SPELLS] = {};
+    if (!logged[spell])
+    {
+        logged[spell] = true;
+        Log("book text of spell %d: %u characters after its description removed (\"book_damage\": \"0\")", spell,
+            length - keep);
+    }
+    const std::string copy(text, keep); // a copy: the game's assign must not read from the buffer it replaces
+    THISCALL_3(H3String *, STRING_ASSIGN, out, copy.c_str(), UINT(copy.size()));
+    return result;
+}
+
 // Spell book: spells 70+ that the hero can use, after the game's 0..69.
 _LHF_(HookBookList)
 {
@@ -1019,10 +1064,21 @@ void InstallBookTextHook(PatcherInstance *pi)
 {
     // Another plugin (Interface_SpellsDescription) hooks 0x59BFB3 just before: it writes its own line and jumps past
     // the game's one, or goes on to here. Both work together.
-    if (CodeMatches(BOOK_DAMAGE_LINE, "8B 46 0C F6 C4 02") && pi->WriteLoHook(BOOK_DAMAGE_LINE, HookBookDamageLine))
+    const bool line =
+        CodeMatches(BOOK_DAMAGE_LINE, "8B 46 0C F6 C4 02") && pi->WriteLoHook(BOOK_DAMAGE_LINE, HookBookDamageLine);
+    if (!line)
+        Log("  book damage line hook skipped (those bytes are changed): the text is cut afterwards instead");
+    // v6: the safety net. The function start is the game's own one, or already a jump of another hook (patcher_x86
+    // puts its own hook after that one).
+    const bool whole = (CodeMatches(BOOK_DESCRIPTION, "55 8B EC 6A FF") || CodeMatches(BOOK_DESCRIPTION, "E9")) &&
+                       CodeMatches(STRING_ASSIGN, "55 8B EC 53 56") &&
+                       pi->WriteHiHook(BOOK_DESCRIPTION, SPLICE_, THISCALL_, HookBookDescription);
+    if (!whole)
+        Log("  book description hook skipped");
+    if (line || whole)
         hookBits |= HOOK_BOOK_TEXT;
     else
-        Log("  book damage line hook skipped: \"book_damage\" has no effect");
+        Log("  \"book_damage\" has no effect: neither book text hook could go in");
 }
 
 void RegisterCastFunctions()

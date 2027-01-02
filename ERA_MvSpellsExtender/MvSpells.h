@@ -31,7 +31,7 @@
 
 namespace mvs
 {
-constexpr INT32 PLUGIN_VERSION = 5;
+constexpr INT32 PLUGIN_VERSION = 6;
 
 constexpr INT32 HERO_SPELL_BYTES = 70; // H3Hero::learnedSpells[70] / availableSpell[70]
 constexpr INT32 FIRST_JSON_SPELL = 81; // the JSON may define whole new spells from 81 to (table size - 1)
